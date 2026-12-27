@@ -1,11 +1,11 @@
 import Foundation
-import OpenAPIKit30
+import OpenAPIKit
 
 extension CodeGen {
     func makeEntities() throws -> [SwiftDecl] {
         try plan.document.components.schemas.compactMap { key, schema in
             let name = entityTypeName(key.rawValue)
-            guard shouldGenerateEntity(name.rawValue), !shouldRemoveDeprecated(schema.coreContext?.deprecated ?? false) else { return nil }
+            guard shouldGenerateEntity(name.rawValue), !shouldRemoveDeprecated(schema.deprecated) else { return nil }
             let declaration = try makeDeclaration(name: name, schema: schema, context: .init())
             if plan.config.inlineTypealiases, let alias = declaration as? TypealiasDecl {
                 return alias.nested
@@ -41,24 +41,24 @@ extension CodeGen {
     }
 
     func makeDeclaration(name: TypeName, schema: JSONSchema, context: MakeContext) throws -> SwiftDecl {
-        switch schema.value {
+        switch schema.nonNullValue {
         case .boolean:
             return TypealiasDecl(name: name, type: .builtin("Bool"))
         case let .number(info, _):
             return TypealiasDecl(name: name, type: numberType(for: info.format))
         case let .integer(info, _):
             return TypealiasDecl(name: name, type: integerType(for: info.format))
-        case let .string(info, _):
+        case let .string(info, details):
             if plan.config.entities.stringEnums, info.allowedValues != nil {
                 return try makeStringEnum(name: name, info: info)
             }
-            return TypealiasDecl(name: name, type: stringType(for: info.format))
+            return TypealiasDecl(name: name, type: stringType(for: info.format, encoding: details.contentEncoding))
         case let .object(info, details):
             return try makeObject(name: name, info: info, details: details, context: context)
         case let .array(_, details):
             guard let item = details.items else { throw GeneratorError("Missing array item type") }
             let element = try typeIdentifier(for: item, fallback: singularized(name.rawValue), context: context)
-            return TypealiasDecl(name: name, type: .array(element.type), nested: element.nested)
+            return TypealiasDecl(name: name, type: .array(element.type, nullableElements: isNullable(item)), nested: element.nested)
         case let .all(schemas, _) where schemas.count == 1,
              let .one(schemas, _) where schemas.count == 1,
              let .any(schemas, _) where schemas.count == 1:
@@ -71,7 +71,7 @@ extension CodeGen {
             return try makeAnyOf(name: name, schemas: schemas, info: info, context: context)
         case let .reference(reference, _):
             return try TypealiasDecl(name: name, type: referenceType(reference, context: context))
-        case .fragment:
+        case .null, .fragment:
             return TypealiasDecl(name: name, type: .userDefined(TypeName("AnyJSON")))
         case .not:
             throw GeneratorError("Unsupported schema 'not' for \(name.rawValue)")
@@ -102,7 +102,7 @@ extension CodeGen {
     private func objectProperties(_ details: JSONSchema.ObjectContext, name: TypeName, context: MakeContext) throws -> [Property] {
         try details.properties.compactMap { key, schema in
             guard !isExcludedProperty(key: key, from: name),
-                  !shouldRemoveDeprecated(schema.coreContext?.deprecated ?? false) else { return nil }
+                  !shouldRemoveDeprecated(schema.deprecated) else { return nil }
             let property = try makeProperty(
                 key: key,
                 schema: schema,
@@ -229,7 +229,7 @@ extension CodeGen {
 
         var defaultValue: String?
         if plan.config.entities.defaultValues, resolvedType.isBool {
-            defaultValue = (schema.coreContext?.defaultValue?.value as? Bool).map { $0 ? "true" : "false" }
+            defaultValue = (schema.defaultValue?.value as? Bool).map { $0 ? "true" : "false" }
         }
 
         let qualified = "\(context.parents.first?.name.rawValue ?? "").\(propertyName.rawValue.trimmingCharacters(in: .ticks))"
@@ -267,7 +267,7 @@ extension CodeGen {
     }
 
     func isBooleanSchema(_ schema: JSONSchema) -> Bool {
-        if case .boolean = schema.value {
+        if case .boolean = schema.nonNullValue {
             return true
         }
         return false
@@ -313,29 +313,29 @@ extension CodeGen {
     }
 
     func inlineTypealiasType(name: TypeName, schema: JSONSchema, context: MakeContext) throws -> SwiftType? {
-        switch schema.value {
+        switch schema.nonNullValue {
         case .boolean:
             return .builtin("Bool")
         case let .number(info, _):
             return numberType(for: info.format)
         case let .integer(info, _):
             return integerType(for: info.format)
-        case let .string(info, _):
+        case let .string(info, details):
             if plan.config.entities.stringEnums, info.allowedValues != nil {
                 return nil
             }
-            return stringType(for: info.format)
+            return stringType(for: info.format, encoding: details.contentEncoding)
         case let .array(_, details):
             guard let item = details.items else { throw GeneratorError("Missing array item type") }
             let itemName = names.type(singularized(name.rawValue))
             let itemType = try inlineTypealiasType(name: itemName, schema: item, context: context) ?? .userDefined(itemName)
-            return .array(itemType)
+            return .array(itemType, nullableElements: isNullable(item))
         case let .all(schemas, _), let .one(schemas, _), let .any(schemas, _):
             guard schemas.count == 1 else { return nil }
             return try inlineTypealiasType(name: name, schema: schemas[0], context: context)
         case let .reference(reference, _):
             return try referenceType(reference, context: context)
-        case .fragment:
+        case .null, .fragment:
             return .userDefined(TypeName("AnyJSON"))
         case let .object(_, details):
             return try inlineDictionaryType(name: name, details: details, context: context)
@@ -390,10 +390,10 @@ extension CodeGen {
         }
     }
 
-    private func isNullable(_ value: JSONSchema) -> Bool {
+    func isNullable(_ value: JSONSchema) -> Bool {
         var schema = value
         var visited = Set<JSONReference<JSONSchema>>()
-        while case let .reference(reference, _) = schema.value,
+        while !schema.nullable, case let .reference(reference, _) = schema.value,
               visited.insert(reference).inserted,
               let target = referencedSchema(for: reference)
         {

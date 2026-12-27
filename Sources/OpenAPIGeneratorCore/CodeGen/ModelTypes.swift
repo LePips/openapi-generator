@@ -1,5 +1,5 @@
 import Foundation
-import OpenAPIKit30
+import OpenAPIKit
 
 protocol SwiftDecl {
     var name: TypeName { get }
@@ -53,7 +53,7 @@ indirect enum SwiftType: Hashable, CustomStringConvertible {
     case builtin(TypeName)
     case userDefined(TypeName)
     case alias(TypeName, SwiftType)
-    case array(SwiftType)
+    case array(SwiftType, nullableElements: Bool)
     case dictionary(key: SwiftType = .builtin("String"), value: SwiftType, nullableValues: Bool = false)
 
     static func builtin(_ value: String) -> SwiftType {
@@ -68,8 +68,8 @@ indirect enum SwiftType: Hashable, CustomStringConvertible {
         switch self {
         case let .builtin(name), let .userDefined(name), let .alias(name, _):
             name.rawValue
-        case let .array(element):
-            "[\(element)]"
+        case let .array(element, nullableElements):
+            "[\(element)\(nullableElements ? "?" : "")]"
         case let .dictionary(key, value, _):
             "[\(key): \(value)]"
         }

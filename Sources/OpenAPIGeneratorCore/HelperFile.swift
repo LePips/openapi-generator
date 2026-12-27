@@ -1,5 +1,5 @@
 import Foundation
-import OpenAPIKit30
+import OpenAPIKit
 
 public struct HelperFile: Sendable {
     public static func files(for plan: GenerationPlan, usage: GenerationUsage = .init()) throws -> [GeneratedFile] {
@@ -67,6 +67,10 @@ private extension HelperFile {
 
         var nestedTypes: [String] = []
 
+        if let summary = info.summary {
+            properties.append(computedProperty(name: "summary", type: "String", expression: summary.swiftStringLiteral))
+        }
+
         if let description = info.description {
             properties.append(computedProperty(name: "description", type: "String", expression: description.swiftStringLiteral))
         }
@@ -126,8 +130,13 @@ private extension HelperFile {
 
     static func licenseExpression(_ license: OpenAPI.Document.Info.License, typeName: String) -> String {
         var arguments = ["name: \(license.name.swiftStringLiteral)"]
-        if let url = license.url {
+        switch license.identifier {
+        case let .url(url):
             arguments.append("url: \(urlExpression(url))")
+        case let .spdx(identifier):
+            arguments.append("identifier: \(identifier.swiftStringLiteral)")
+        case nil:
+            break
         }
         return "\(typeName).License(\(arguments.joined(separator: ", ")))"
     }
@@ -179,10 +188,17 @@ private extension HelperFile {
         var initParameters = ["name: String"]
         var assignments = ["self.name = name"]
 
-        if license.url != nil {
+        switch license.identifier {
+        case .url:
             properties.append("public let url: URL")
             initParameters.append("url: URL")
             assignments.append("self.url = url")
+        case .spdx:
+            properties.append("public let identifier: String")
+            initParameters.append("identifier: String")
+            assignments.append("self.identifier = identifier")
+        case nil:
+            break
         }
 
         return """

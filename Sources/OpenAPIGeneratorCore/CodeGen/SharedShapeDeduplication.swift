@@ -1,5 +1,4 @@
 import Foundation
-import OpenAPIKit30
 
 extension CodeGen {
     func applySharedShapeDeduplication(entities: inout [SwiftDecl], pathJobs: inout [PathFileJob]) throws {
@@ -401,12 +400,11 @@ private extension CodeGen {
             .userDefined(localReplacements[name] ?? topLevelReplacements[name] ?? name)
         case let .alias(name, underlying):
             .alias(name, rewriteSwiftType(underlying, topLevelReplacements: topLevelReplacements, localReplacements: localReplacements))
-        case let .array(element):
-            .array(rewriteSwiftType(
-                element,
-                topLevelReplacements: topLevelReplacements,
-                localReplacements: localReplacements
-            ))
+        case let .array(element, nullableElements):
+            .array(
+                rewriteSwiftType(element, topLevelReplacements: topLevelReplacements, localReplacements: localReplacements),
+                nullableElements: nullableElements
+            )
         case let .dictionary(key, value, nullableValues):
             .dictionary(
                 key: rewriteSwiftType(key, topLevelReplacements: topLevelReplacements, localReplacements: localReplacements),

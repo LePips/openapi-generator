@@ -359,9 +359,10 @@ private extension SwiftType {
             let method = nullableValues ? "compactMapValues" : "mapValues"
             let chain = nullableValues ? "?" : ""
             return (type, ".\(method)({ $0\(chain)\(element.transform) })")
-        case let .array(element):
+        case let .array(element, nullableElements):
             let item = element.decoding
-            return ("[\(item.type)]", item.transform.isEmpty ? "" : ".map({ $0\(item.transform) })")
+            let optional = nullableElements ? "?" : ""
+            return ("[\(item.type)\(optional)]", item.transform.isEmpty ? "" : ".map({ $0\(optional)\(item.transform) })")
         default:
             return (description, "")
         }

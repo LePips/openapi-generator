@@ -1,7 +1,6 @@
 import ArgumentParser
 import Foundation
 import OpenAPIGeneratorCore
-import OpenAPIKit30
 
 @main
 struct OpenAPIGenerator: AsyncParsableCommand {
@@ -10,7 +9,7 @@ struct OpenAPIGenerator: AsyncParsableCommand {
         abstract: "Generate Swift SDK sources from an OpenAPI document."
     )
 
-    @Argument(help: "OpenAPI document in JSON or YAML format.")
+    @Argument(help: "OpenAPI 3.0.x, 3.1.x or 3.2.x document in JSON or YAML format.")
     var input: String
 
     @Option(name: [.customShort("o"), .long], help: "Output directory for generated folders.")
@@ -32,11 +31,9 @@ struct OpenAPIGenerator: AsyncParsableCommand {
             try FileDecoder<Configuration>(url: url).load()
         } ?? Configuration()
 
-        let document = try FileDecoder<OpenAPI.Document>(url: inputURL).load()
-
-        let plan = GenerationPlan(
+        let plan = try GenerationPlan(
             config: config,
-            document: document,
+            inputURL: inputURL,
             outputURL: outputURL
         )
 

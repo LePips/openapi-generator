@@ -1,0 +1,54 @@
+openapi: 3.1.1
+info:
+  title: Widgets
+  summary: Widget catalog
+  version: 7.8.9
+  license: { name: MIT License, identifier: MIT }
+paths:
+  /widgets/{id}:
+    $ref: '#/components/pathItems/Widget'
+components:
+  pathItems:
+    Widget:
+      get:
+        operationId: getWidget
+        parameters:
+          - name: id
+            in: path
+            required: true
+            schema: { $ref: '#/components/schemas/WidgetID' }
+        responses:
+          "200":
+            description: The requested widget
+            content:
+              application/json:
+                schema: { $ref: '#/components/schemas/Widget' }
+  schemas:
+    WidgetID:
+      type: integer
+      exclusiveMinimum: 0
+    Widget:
+      type: object
+      required: [id, name, rating, owner, data, tags]
+      properties:
+        id:
+          $ref: '#/components/schemas/WidgetID'
+          description: Unique identifier
+        name: { type: [string, "null"] }
+        rating:
+          anyOf:
+            - { type: number }
+            - { type: "null" }
+        owner:
+          oneOf:
+            - { $ref: '#/components/schemas/Owner' }
+            - { type: "null" }
+        data: { type: string, contentEncoding: base64 }
+        tags:
+          type: array
+          items: { type: [string, "null"] }
+    Owner:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }

@@ -1,5 +1,5 @@
 import Foundation
-import OpenAPIKit30
+import OpenAPIKit
 import Yams
 
 public struct FileDecoder<T: Decodable> {
@@ -26,8 +26,12 @@ public struct FileDecoder<T: Decodable> {
             } else {
                 return try YAMLDecoder().decode(T.self, from: data)
             }
+        } catch let DecodingError.dataCorrupted(context) {
+            // Yams wraps errors thrown by a Decodable initializer.
+            let detail = context.underlyingError.map(String.init(describing:)) ?? context.debugDescription
+            throw GeneratorError("Unable to decode \(url.path). \(detail)")
         } catch {
-            throw GeneratorError("Expected file at \(url.path) to decode file. \(error)")
+            throw GeneratorError("Unable to decode \(url.path). \(error)")
         }
     }
 }

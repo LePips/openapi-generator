@@ -1,6 +1,5 @@
 import Foundation
 import OpenAPIGeneratorCore
-import OpenAPIKit30
 import Testing
 
 struct DiscriminatorDecodingTests {
@@ -24,7 +23,7 @@ struct DiscriminatorDecodingTests {
         }
         let plan = try GenerationPlan(
             config: config,
-            document: FileDecoder<OpenAPI.Document>(url: specURL).load(),
+            inputURL: specURL,
             outputURL: directory
         )
         // Compile and execute the generated models: a snapshot alone cannot detect

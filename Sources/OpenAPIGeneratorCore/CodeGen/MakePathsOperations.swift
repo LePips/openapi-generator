@@ -1,11 +1,16 @@
 import Foundation
-import OpenAPIKit30
+import OpenAPIKit
 
 extension CodeGen {
     func operationPathFileJobs() throws -> [PathFileJob] {
-        let operations = try plan.document.paths.flatMap { path, item -> [(OpenAPI.Path, OpenAPI.PathItem, String, OpenAPI.Operation)] in
+        let operations = try plan.document.paths.flatMap { path, item -> [(
+            OpenAPI.Path,
+            OpenAPI.PathItem,
+            OpenAPI.HttpMethod,
+            OpenAPI.Operation
+        )] in
             guard shouldGeneratePath(path.rawValue) else { return [] }
-            let resolved = try item.unwrapped(in: plan.document)
+            let resolved = try plan.document.components.lookup(item)
             return resolved.allOperations.map { method, operation in (path, resolved, method, operation) }
         }
 

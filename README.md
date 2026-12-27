@@ -1,6 +1,6 @@
 # OpenAPI Generator
 
-Generate Swift models and [Get](https://github.com/kean/Get) request builders from an OpenAPI 3.0 document in JSON or YAML. You can generate just the models, use the request builders with your own client, or start a new Swift package.
+Generate Swift models and [Get](https://github.com/kean/Get) request builders from an OpenAPI 3.0, 3.1, or 3.2 document in JSON or YAML. You can generate just the models, use the request builders with your own client, or start a new Swift package.
 
 <details>
 <summary>Why does this exist?</summary>

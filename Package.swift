@@ -8,7 +8,7 @@ let package = Package(
         .macOS(.v13),
     ],
     products: [
-        .executable(name: "openapi-generator", targets: ["GeneratorExecutable"]),
+        .executable(name: "openapi-generator", targets: ["openapi-generator"]),
         .plugin(name: "OpenAPIGeneratorPlugin", targets: ["OpenAPIGeneratorPlugin"]),
     ],
     dependencies: [
@@ -21,7 +21,9 @@ let package = Package(
         .target(
             name: "OpenAPIGeneratorCore",
             dependencies: [
+                .product(name: "OpenAPIKit", package: "OpenAPIKit"),
                 .product(name: "OpenAPIKit30", package: "OpenAPIKit"),
+                .product(name: "OpenAPIKitCompat", package: "OpenAPIKit"),
                 "Yams",
             ],
             path: "Sources/OpenAPIGeneratorCore",
@@ -30,7 +32,7 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "GeneratorExecutable",
+            name: "openapi-generator",
             dependencies: [
                 "OpenAPIGeneratorCore",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
@@ -49,7 +51,7 @@ let package = Package(
                 ]
             ),
             dependencies: [
-                .target(name: "GeneratorExecutable"),
+                .target(name: "openapi-generator"),
             ],
             path: "Plugins/OpenAPIGeneratorPlugin"
         ),

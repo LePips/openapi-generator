@@ -477,6 +477,8 @@ Default: `[:]`
 
 Overrides Swift types for string formats. Common keys include `date`, `date-time`, `uri`, `uuid`, `byte`, and `binary`. Non-integer path parameters always use `String`.
 
+In OpenAPI 3.1 and 3.2, a string with no `format` and `contentEncoding: base64` uses the `byte` mapping. A string with `contentEncoding: binary` and no `format` uses the `binary` mapping. Both default to `Data`.
+
 If an override uses a type from another module, make sure to add that module to `entities.imports` or `paths.imports` as needed.
 
 <details>
@@ -506,6 +508,8 @@ public var createdAt: String
 # Entities
 
 When an object’s `additionalProperties` schema allows null values, generated model decoders drop entries whose value is `null`. For example, `{"en":"Hello","fr":null}` becomes `["en": "Hello"]` in a `[String: String]` property. An optional dictionary that is missing or null stays `nil`. A dictionary containing only null entries becomes empty. Invalid values and nulls at nonnullable levels still cause decoding to fail.
+
+Arrays preserve null entries. For example, `items: { type: [string, "null"] }` generates `[String?]` in OpenAPI 3.1 and 3.2.
 
 ## `entities.automaticIdentifiable`
 

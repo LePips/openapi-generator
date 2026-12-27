@@ -1,5 +1,4 @@
 import Foundation
-import OpenAPIKit30
 
 public final class CodeGen {
     let plan: GenerationPlan

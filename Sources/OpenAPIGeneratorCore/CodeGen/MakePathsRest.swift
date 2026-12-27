@@ -1,5 +1,5 @@
 import Foundation
-import OpenAPIKit30
+import OpenAPIKit
 
 extension CodeGen {
     struct RestPathJob {
@@ -35,8 +35,8 @@ extension CodeGen {
                     method: method,
                     operation: operation,
                     operationID: operationID,
-                    baseName: TypeName(method.capitalizingFirstLetter()),
-                    memberName: names.property(method)
+                    baseName: names.type(method.rawValue.lowercased()),
+                    memberName: names.property(method.rawValue.lowercased())
                 )
             }
             return .rest(RestPathFileJob(job: job, operations: operations))
@@ -53,7 +53,7 @@ extension CodeGen {
 
         for (path, item) in plan.document.paths {
             guard shouldGeneratePath(path.rawValue) else { continue }
-            let resolved = try item.unwrapped(in: plan.document)
+            let resolved = try plan.document.components.lookup(item)
             let components = pathComponents(path)
             for index in components.indices where index >= commonIndices {
                 let subcomponents = Array(components[...index])
@@ -111,7 +111,7 @@ extension CodeGen {
                     return commonIndices
                 }
                 if let item = plan.document.paths[OpenAPI.Path(rawValue: rawPath(from: Array(components[...index])))],
-                   let resolved = try? item.unwrapped(in: plan.document),
+                   let resolved = try? plan.document.components.lookup(item),
                    !resolved.allOperations.isEmpty
                 {
                     return commonIndices

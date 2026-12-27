@@ -1,6 +1,5 @@
 import Foundation
 import OpenAPIGeneratorCore
-import OpenAPIKit30
 @_spi(Internals) @preconcurrency import SnapshotTesting
 
 enum DirectorySnapshot {
@@ -99,10 +98,9 @@ enum DirectorySnapshot {
             .appending(path: "Specs", directoryHint: .isDirectory)
             .appending(path: spec)
 
-        let document = try FileDecoder<OpenAPI.Document>(url: specURL).load()
-        let plan = GenerationPlan(
+        let plan = try GenerationPlan(
             config: config,
-            document: document,
+            inputURL: specURL,
             outputURL: outputURL
         )
 

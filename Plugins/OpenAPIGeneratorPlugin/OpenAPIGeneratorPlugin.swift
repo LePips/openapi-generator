@@ -5,7 +5,7 @@ import PackagePlugin
 struct OpenAPIGeneratorPlugin: CommandPlugin {
     func performCommand(context: PluginContext, arguments: [String]) async throws {
 
-        let tool = try context.tool(named: "GeneratorExecutable")
+        let tool = try context.tool(named: "openapi-generator")
 
         let process = Process()
         process.executableURL = tool.url

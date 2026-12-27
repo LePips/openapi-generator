@@ -1,24 +1,21 @@
-import OpenAPIKit30
+import OpenAPIKit
 
 extension CodeGen {
-    func stringType(for format: JSONTypeFormat.StringFormat) -> SwiftType {
-        switch format {
-        case .byte:
-            .builtin(plan.config.dataTypes.string["byte"] ?? "Data")
-        case .binary:
-            .builtin(plan.config.dataTypes.string["binary"] ?? "Data")
-        case .date:
-            .builtin(plan.config.dataTypes.string["date"] ?? "String")
-        case .dateTime:
-            .builtin(plan.config.dataTypes.string["date-time"] ?? "Date")
-        case .other("uri"):
-            .builtin(plan.config.dataTypes.string["uri"] ?? "URL")
-        case .other("uuid"):
-            .builtin(plan.config.dataTypes.string["uuid"] ?? "UUID")
-        case let .other(format):
-            .builtin(plan.config.dataTypes.string[format] ?? "String")
-        case .generic, .password:
-            .builtin("String")
+    func stringType(for format: JSONTypeFormat.StringFormat, encoding: OpenAPI.ContentEncoding?) -> SwiftType {
+        let key = switch (format, encoding) {
+        case (.generic, .base64): "byte"
+        case (.generic, .binary): "binary"
+        default: format.rawValue
+        }
+        if let override = plan.config.dataTypes.string[key] {
+            return .builtin(override)
+        }
+        return switch key {
+        case "byte", "binary": .builtin("Data")
+        case "date-time": .builtin("Date")
+        case "uri": .builtin("URL")
+        case "uuid": .builtin("UUID")
+        default: .builtin("String")
         }
     }
 

@@ -1,9 +1,61 @@
 import Foundation
 import OpenAPIGeneratorCore
-import OpenAPIKit30
 import Testing
 
 struct GeneratedCodeTests {
+    @Test
+    func `OpenAPI 3.1.1 schemas and path item references`() throws {
+        var config = Configuration()
+        config.paths.imports = ["Foundation"]
+        config.extensions.emit = [.info, .pathsNamespace, .stringCodingKey]
+
+        try verify("openapi-3.1.1.yaml", config: config, main: #"""
+        import Foundation
+
+        public struct Request<Response> {
+            let path: String
+            let method: String
+            let id: String
+        }
+
+        let request: Request<Widget> = Paths.getWidget(id: 42)
+        precondition(request.path == "/widgets/42")
+        let json = #"{"id":42,"name":null,"rating":4.5,"owner":{"name":"Sam"},"data":"QQ==","tags":["a",null]}"#
+        let widget = try JSONDecoder().decode(Widget.self, from: Data(json.utf8))
+        precondition(widget.id == 42 && widget.name == nil && widget.rating == 4.5)
+        precondition(widget.owner?.name == "Sam" && widget.tags == ["a", nil])
+        precondition(widget.data == Data("A".utf8))
+        precondition(Info().version.description == "7.8.9")
+        precondition(Info().summary == "Widget catalog" && Info().license.identifier == "MIT")
+        """#)
+    }
+
+    @Test(arguments: [Paths.Style.operations, .rest])
+    func `OpenAPI 3.2 methods and media type references`(style: Paths.Style) throws {
+        var config = Configuration()
+        config.paths.style = style
+        config.paths.imports = ["Foundation"]
+        config.extensions.emit = [.pathsNamespace]
+        let query = style == .rest ? "Paths.widgets.query(42)" : "Paths.findWidgets(42)"
+        let copy = style == .rest ? "Paths.widgets.copy" : "Paths.copyWidgets"
+
+        try verify("openapi-3.2.1.yaml", config: config, main: #"""
+        public struct Request<Response> {
+            let method: String
+            let body: Int?
+            init(path: String, method: String, body: Int? = nil, id: String) {
+                self.method = method
+                self.body = body
+            }
+        }
+
+        let query: Request<Int?> = \#(query)
+        let copy: Request<Void> = \#(copy)
+        precondition(query.method == "QUERY" && query.body == 42)
+        precondition(copy.method == "COPY" && copy.body == nil)
+        """#)
+    }
+
     @Test(arguments: [true, false])
     func `nullable dictionary entries`(inline: Bool) throws {
         var config = Configuration()
@@ -78,7 +130,6 @@ struct GeneratedCodeTests {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = try #require(Bundle.module.resourceURL?.appending(path: "Specs/\(spec)"))
-        let document = try FileDecoder<OpenAPI.Document>(url: url).load()
-        try GenerationPlan(config: config, document: document, outputURL: directory).verifyGeneratedCode(main: main)
+        try GenerationPlan(config: config, inputURL: url, outputURL: directory).verifyGeneratedCode(main: main)
     }
 }

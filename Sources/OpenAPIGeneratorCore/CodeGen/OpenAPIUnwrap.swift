@@ -1,24 +1,19 @@
-import Foundation
-import OpenAPIKit30
+import OpenAPIKit
 
-extension Either where A == JSONReference<JSONSchema>, B == JSONSchema {
-    func unwrapped(in spec: OpenAPI.Document) throws -> JSONSchema {
-        switch self {
-        case let .a(reference):
-            try reference.dereferenced(in: spec.components).jsonSchema
-        case let .b(schema):
-            schema
-        }
-    }
-}
-
-extension Either where A == JSONReference<OpenAPI.PathItem>, B == OpenAPI.PathItem {
-    func unwrapped(in spec: OpenAPI.Document) throws -> OpenAPI.PathItem {
-        switch self {
-        case let .a(reference):
-            try reference.dereferenced(in: spec.components).underlyingPathItem
-        case let .b(value):
-            value
+extension JSONSchema {
+    // OpenAPIKit marks the union as nullable but also keeps the explicit null alternative.
+    // Represent it with Swift optionality instead of generating a catch-all AnyJSON case.
+    var nonNullValue: Schema {
+        switch value {
+        case let .one(schemas, info), let .any(schemas, info):
+            guard schemas.contains(where: \.isNull) else { return value }
+            let variants = schemas.filter { !$0.isNull }
+            guard let first = variants.first else { return .null(info) }
+            guard variants.count > 1 else { return first.nonNullValue }
+            if case .one = value { return .one(of: variants, core: info) }
+            return .any(of: variants, core: info)
+        default:
+            return value
         }
     }
 }
@@ -35,16 +30,11 @@ extension OpenAPI.Parameter {
 }
 
 extension OpenAPI.PathItem {
-    var allOperations: [(String, OpenAPI.Operation)] {
-        [
-            get.map { ("get", $0) },
-            post.map { ("post", $0) },
-            put.map { ("put", $0) },
-            patch.map { ("patch", $0) },
-            delete.map { ("delete", $0) },
-            options.map { ("options", $0) },
-            head.map { ("head", $0) },
-            trace.map { ("trace", $0) },
-        ].compactMap(\.self)
+    var allOperations: [(OpenAPI.HttpMethod, OpenAPI.Operation)] {
+        // Keep the established order of generated REST members before adding custom methods.
+        let methods: [OpenAPI.HttpMethod] = [.get, .post, .put, .patch, .delete, .options, .head, .trace, .query]
+        return methods.compactMap { method in
+            self[method].map { (method, $0) }
+        } + additionalOperations.map { ($0.key, $0.value) }
     }
 }

@@ -1,0 +1,27 @@
+openapi: 3.2.1
+info:
+  title: Widgets
+  version: 1.2.3
+paths:
+  /widgets:
+    query:
+      operationId: findWidgets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: integer }
+      responses:
+        "200":
+          content:
+            application/json:
+              $ref: '#/components/mediaTypes/Count'
+    additionalOperations:
+      COPY:
+        operationId: copyWidgets
+        responses:
+          "204": {}
+components:
+  mediaTypes:
+    Count:
+      schema: { type: [integer, "null"] }

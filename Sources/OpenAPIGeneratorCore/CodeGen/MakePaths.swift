@@ -1,5 +1,5 @@
 import Foundation
-import OpenAPIKit30
+import OpenAPIKit
 
 extension CodeGen {
     func pathFileJobs() throws -> [PathFileJob] {
@@ -51,7 +51,7 @@ extension CodeGen {
     func makeOperation(
         path: OpenAPI.Path,
         item: OpenAPI.PathItem,
-        method: String,
+        method: OpenAPI.HttpMethod,
         operation: OpenAPI.Operation,
         operationID: String,
         baseName: TypeName,
@@ -77,7 +77,7 @@ extension CodeGen {
         } else {
             call.append("path: self.path")
         }
-        call.append("method: \"\(method.uppercased())\"")
+        call.append("method: \(method.rawValue.swiftStringLiteral)")
 
         let response = try responseType(operation: operation, nestedTypeName: baseName.appending("Response"))
         if let nestedResponse = response.nested {
@@ -131,7 +131,7 @@ extension CodeGen {
             nested.append(entity)
         }
 
-        if let requestBody = operation.requestBody, method != "get" {
+        if let requestBody = operation.requestBody, method != .get {
             let body = try requestBodyType(requestBody, nestedTypeName: baseName.appending("Request"))
             if !body.type.isVoid {
                 if plan.config.paths.inlineSimpleRequests, !body.isOptional,
@@ -206,6 +206,9 @@ extension CodeGen {
         var parameters: OrderedDictionary<String, OpenAPI.Parameter> = [:]
         for input in item.parameters + (operation?.parameters ?? []) {
             let parameter = try plan.document.components.lookup(input)
+            if parameter.location == .querystring {
+                throw GeneratorError("Unsupported OpenAPI querystring parameter '\(parameter.name)'.")
+            }
             if parameter.location == location {
                 parameters[parameter.name] = parameter
             }
@@ -215,8 +218,8 @@ extension CodeGen {
 
     func pathParameters(item: OpenAPI.PathItem, operation: OpenAPI.Operation?) throws -> OrderedDictionary<String, PathParam> {
         try resolvedParameters(in: .path, item: item, operation: operation).mapValues { parameter in
-            let schema = try parameter.schemaContext().schema.unwrapped(in: plan.document)
-            let type = if case let .integer(info, _) = schema.value {
+            let schema = try plan.document.components.lookup(parameter.schemaContext().schema)
+            let type = if case let .integer(info, _) = schema.nonNullValue {
                 plan.config.dataTypes.integer[info.format.rawValue] ?? "Int"
             } else {
                 "String"
@@ -227,7 +230,7 @@ extension CodeGen {
 
     func queryParameter(_ parameter: OpenAPI.Parameter) throws -> Property? {
         let schemaContext = try parameter.schemaContext()
-        let schema = try schemaContext.schema.unwrapped(in: plan.document)
+        let schema = try plan.document.components.lookup(schemaContext.schema)
         let type = try queryType(parameterName: parameter.name, schema: schema)
         guard !type.type.isVoid else { return nil }
         let generatedParameterName = names.property(parameter.name).rawValue
@@ -250,23 +253,23 @@ extension CodeGen {
     }
 
     func queryType(parameterName: String, schema: JSONSchema) throws -> (type: SwiftType, nested: SwiftDecl?) {
-        switch schema.value {
+        switch schema.nonNullValue {
         case .boolean:
             return (.builtin("Bool"), nil)
         case let .number(info, _):
             return (numberType(for: info.format), nil)
         case let .integer(info, _):
             return (integerType(for: info.format), nil)
-        case let .string(info, _):
+        case let .string(info, details):
             if info.allowedValues != nil {
                 let name = names.type(parameterName)
                 return try (.userDefined(name), makeStringEnum(name: name, info: info))
             }
-            return (stringType(for: info.format), nil)
+            return (stringType(for: info.format, encoding: details.contentEncoding), nil)
         case let .array(_, details):
             guard let item = details.items else { throw GeneratorError("Missing array item type") }
             let itemType = try queryType(parameterName: parameterName, schema: item)
-            return (.array(itemType.type), itemType.nested)
+            return (.array(itemType.type, nullableElements: isNullable(item)), itemType.nested)
         case let .reference(reference, _):
             return try (referenceType(reference, context: .init()), nil)
         case let .all(schemas, _) where schemas.count == 1:
@@ -274,7 +277,7 @@ extension CodeGen {
         case .object, .all, .one, .any:
             // The query encoder needs the object's original coding keys, including for deepObject.
             return try typeIdentifier(for: schema, fallback: parameterName, context: .init())
-        case .fragment:
+        case .null, .fragment:
             return (.builtin("String"), nil)
         case .not:
             throw GeneratorError("Unsupported query parameter type \(parameterName)")
@@ -310,12 +313,12 @@ extension CodeGen {
         guard var body else { return BodyUse(type: .builtin("Void")) }
         // Get represents empty raw text and bytes directly. Optional<String> and Optional<Data> use JSON decoding.
         let responseType = body.type.builtinName ?? body.type.description
-        body.isOptional = hasEmptyResponse && !["Void", "String", "Data"].contains(responseType)
+        body.isOptional = body.isOptional || (hasEmptyResponse && !["Void", "String", "Data"].contains(responseType))
         return body
     }
 
     func requestBodyType(
-        _ requestBody: Either<JSONReference<OpenAPI.Request>, OpenAPI.Request>,
+        _ requestBody: Either<OpenAPI.Reference<OpenAPI.Request>, OpenAPI.Request>,
         nestedTypeName: TypeName
     ) throws -> BodyUse {
         let request = try plan.document.components.lookup(requestBody)
@@ -365,19 +368,18 @@ extension CodeGen {
             return BodyUse(type: .builtin("Data"), mediaType: type)
         }
 
-        guard let schema = content[mediaType]?.schema else {
+        guard let entry = content[mediaType], let schema = try plan.document.components.lookup(entry).schema else {
             return BodyUse(type: .builtin("String"), mediaType: mediaType)
         }
-        switch schema {
-        case let .a(reference):
-            return try BodyUse(type: referenceType(reference, context: .init()), mediaType: mediaType)
-        case let .b(schema):
-            if case let .string(info, _) = schema.value {
-                return BodyUse(type: stringType(for: info.format), mediaType: mediaType)
-            }
-            let value = try typeIdentifier(for: schema, fallback: nestedTypeName.rawValue, context: .init())
-            return BodyUse(type: value.type, nested: value.nested, mediaType: mediaType)
+        if case let .string(info, details) = schema.nonNullValue {
+            return BodyUse(
+                type: stringType(for: info.format, encoding: details.contentEncoding),
+                isOptional: isNullable(schema),
+                mediaType: mediaType
+            )
         }
+        let value = try typeIdentifier(for: schema, fallback: nestedTypeName.rawValue, context: .init())
+        return BodyUse(type: value.type, nested: value.nested, isOptional: isNullable(schema), mediaType: mediaType)
     }
 }
 
