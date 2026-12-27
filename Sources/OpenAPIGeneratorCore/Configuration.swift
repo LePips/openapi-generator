@@ -374,12 +374,16 @@ public struct Extensions: Decodable, Sendable {
         .info
     ]
     public var infoName: String = "Info"
+    public var infoExtension: String?
+    public var queryDateFormatter: String?
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
         case emit
         case infoName
+        case infoExtension
+        case queryDateFormatter
     }
 
     public init(from decoder: Decoder) throws {
@@ -387,5 +391,7 @@ public struct Extensions: Decodable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         emit = try container.decodeIfPresent(Set<Emit>.self, forKey: .emit) ?? emit
         infoName = try container.decodeIfPresent(String.self, forKey: .infoName) ?? infoName
+        infoExtension = try container.decodeIfPresent(String.self, forKey: .infoExtension)
+        queryDateFormatter = try container.decodeIfPresent(String.self, forKey: .queryDateFormatter)
     }
 }

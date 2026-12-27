@@ -1,0 +1,18 @@
+openapi: 3.0.0
+info: {title: Path segments, version: "1"}
+paths:
+  /tracks/{name}.{part}:
+    parameters:
+      - {in: path, name: name, required: true, schema: {type: string, format: uuid}}
+      - {in: path, name: part, required: true, schema: {type: string}}
+      - in: query
+        name: options
+        style: deepObject
+        schema: {type: object, additionalProperties: {type: string}}
+    get:
+      operationId: getTrack
+      parameters:
+        - {in: path, name: part, required: true, schema: {type: integer, format: int64}}
+        - {in: query, name: path, schema: {type: string}}
+      responses:
+        "204": {description: No content}

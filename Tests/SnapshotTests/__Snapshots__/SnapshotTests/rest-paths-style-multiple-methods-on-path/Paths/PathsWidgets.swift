@@ -16,17 +16,17 @@ extension Paths {
 
         /// List widgets
         public var get: Request<[Widget]> {
-            Request(path: path, method: "GET", id: "listWidgets")
+            Request(path: self.path, method: "GET", id: "listWidgets")
         }
 
         /// Create widget
         public func post(name: String) -> Request<Widget> {
-            Request(path: path, method: "POST", body: ["name": name], id: "createWidget")
+            Request(path: self.path, method: "POST", body: ["name": name], id: "createWidget")
         }
 
         /// Delete widgets
         public var delete: Request<Void> {
-            Request(path: path, method: "DELETE", id: "deleteWidgets")
+            Request(path: self.path, method: "DELETE", id: "deleteWidgets")
         }
     }
 }

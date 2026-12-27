@@ -8,6 +8,6 @@ import Get
 extension Paths {
     /// Info for a specific pet
     static func showPetByID(petID: String) -> Request<Pet> {
-        Request(path: "/pets/\(petID)", method: "GET", id: "showPetById")
+        Request(path: "/pets/\(segment: petID)", method: "GET", id: "showPetById")
     }
 }

@@ -19,11 +19,6 @@ struct TypeName: Hashable, CustomStringConvertible {
     func appending(_ suffix: String) -> TypeName {
         TypeName(rawValue + suffix)
     }
-
-    func namespace(_ namespace: String?) -> TypeName {
-        guard let namespace, !namespace.isEmpty else { return self }
-        return TypeName("\(namespace).\(rawValue)")
-    }
 }
 
 struct PropertyName: Hashable, CustomStringConvertible {
@@ -57,8 +52,9 @@ struct PropertyName: Hashable, CustomStringConvertible {
 indirect enum SwiftType: Hashable, CustomStringConvertible {
     case builtin(TypeName)
     case userDefined(TypeName)
+    case alias(TypeName, SwiftType)
     case array(SwiftType)
-    case dictionary(key: SwiftType = .builtin("String"), value: SwiftType)
+    case dictionary(key: SwiftType = .builtin("String"), value: SwiftType, nullableValues: Bool = false)
 
     static func builtin(_ value: String) -> SwiftType {
         .builtin(TypeName(value))
@@ -70,11 +66,11 @@ indirect enum SwiftType: Hashable, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case let .builtin(name), let .userDefined(name):
+        case let .builtin(name), let .userDefined(name), let .alias(name, _):
             name.rawValue
         case let .array(element):
             "[\(element)]"
-        case let .dictionary(key, value):
+        case let .dictionary(key, value, _):
             "[\(key): \(value)]"
         }
     }
@@ -100,20 +96,13 @@ indirect enum SwiftType: Hashable, CustomStringConvertible {
     }
 
     var builtinName: String? {
-        if case let .builtin(name) = self { return name.rawValue }
-        return nil
-    }
-
-    func namespace(_ namespace: String?) -> SwiftType {
         switch self {
-        case .builtin:
-            self
-        case let .userDefined(name):
-            .userDefined(name.namespace(namespace))
-        case let .array(element):
-            .array(element.namespace(namespace))
-        case let .dictionary(key, value):
-            .dictionary(key: key, value: value.namespace(namespace))
+        case let .builtin(name):
+            name.rawValue
+        case let .alias(_, underlying):
+            underlying.builtinName
+        default:
+            nil
         }
     }
 }
@@ -128,7 +117,6 @@ struct Property {
     var defaultValue: String?
     var metadata: DeclarationMetadata?
     var nested: SwiftDecl?
-    var isInlined: Bool?
     var isIndirect = false
 }
 
@@ -153,7 +141,7 @@ final class EntityDecl: SwiftDecl {
     var discriminator: Discriminator?
     var isRenderedAsStruct = false
 
-    init(name: TypeName, kind: EntityKind, metadata: DeclarationMetadata, isForm: Bool) {
+    init(name: TypeName, kind: EntityKind, metadata: DeclarationMetadata, isForm: Bool = false) {
         self.name = name
         self.kind = kind
         self.metadata = metadata
@@ -216,6 +204,7 @@ struct PathOp {
     let description: String?
     let isDeprecated: Bool
     let responseType: SwiftType
+    let isResponseOptional: Bool
     let parameters: [FuncParam]
     let requestExpression: String
     let nested: [SwiftDecl]
@@ -243,17 +232,12 @@ struct PathParam {
 struct BodyUse {
     var type: SwiftType
     var nested: SwiftDecl?
-    var isOptional: Bool
+    var isOptional = false
+    var mediaType: OpenAPI.ContentType?
 }
 
 struct MakeContext {
     var parents: [EntityDecl] = []
-    var namespace: String?
-    var isFormEncoding = false
-
-    init(namespace: String? = nil) {
-        self.namespace = namespace
-    }
 }
 
 public struct GeneratorError: Error, CustomStringConvertible, LocalizedError {

@@ -10,6 +10,6 @@ extension Paths {
     ///
     /// Returns a single Collection model associated with the given identifier.
     public static func getCollection(id: Int) -> Request<Collection> {
-        Request(path: "/api/collections/\(id)/", method: "GET", id: "getCollection")
+        Request(path: "/api/collections/\(segment: id)/", method: "GET", id: "getCollection")
     }
 }

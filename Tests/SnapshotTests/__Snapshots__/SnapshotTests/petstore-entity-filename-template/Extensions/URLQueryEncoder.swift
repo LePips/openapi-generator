@@ -15,32 +15,30 @@ public final class URLQueryEncoder {
     private var _delimiter: String
     private var _isDeepObject: Bool
 
-    /// By default, `.iso8601`.
+    /// The strategy for query dates. Defaults to `.iso8601`.
     public var dateEncodingStrategy: DateEncodingStrategy = .iso8601
 
-    /// The strategy to use for encoding `Date` values.
+    /// Formats dates before they become query items.
     public enum DateEncodingStrategy {
-        /// Encode the `Date` as an ISO-8601-formatted string (in RFC 3339 format).
+        /// Uses the configured query date formatter, defaulting to ISO 8601 with fractional seconds.
         case iso8601
 
-        /// Encode the `Date` as a UNIX timestamp (as a JSON number).
+        /// Seconds since the Unix epoch, including the fractional part.
         case secondsSince1970
 
-        /// Encode the `Date` as UNIX millisecond timestamp (as a JSON number).
+        /// Whole milliseconds since the Unix epoch.
         case millisecondsSince1970
 
-        /// Encode the `Date` as a string formatted by the given formatter.
+        /// Uses the supplied date formatter.
         case formatted(DateFormatter)
 
-        /// Encode the `Date` as a custom value encoded by the given closure.
-        ///
-        /// If the closure fails to encode a value into the given encoder, the encoder will encode an empty automatic container in its
-        /// place.
+        /// Uses the supplied closure to produce a query value.
         case custom((Date) -> String)
     }
 
     public private(set) var queryItems: [URLQueryItem] = []
 
+    /// Unescaped name and value pairs for a Get request.
     public var items: [(String, String?)] {
         queryItems.map { ($0.name, $0.value) }
     }
@@ -50,9 +48,9 @@ public final class URLQueryEncoder {
         urlComponents.query
     }
 
-    /// Returns the query as a string with percent-encoded values.
+    /// The encoded query string, with literal plus signs escaped as `%2B`.
     public var percentEncodedQuery: String? {
-        urlComponents.percentEncodedQuery
+        urlComponents.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
     }
 
     private var urlComponents: URLComponents {
@@ -85,7 +83,7 @@ public final class URLQueryEncoder {
         delimiter: String? = nil,
         isDeepObject: Bool? = nil
     ) -> Self {
-        // Temporary override the settings to the duration of the call
+        // Apply overrides only for this call.
         _explode = explode ?? self.explode
         _delimiter = delimiter ?? self.delimiter
         _isDeepObject = isDeepObject ?? self.isDeepObject
@@ -174,9 +172,9 @@ private extension URLQueryEncoder {
 
     func encode(_ value: Date, forKey codingPath: [CodingKey]) throws {
         let string: String = switch dateEncodingStrategy {
-        case .iso8601: ISO8601DateFormatter().string(from: value)
+        case .iso8601: Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(value)
         case .secondsSince1970: String(value.timeIntervalSince1970)
-        case .millisecondsSince1970: String(Int(value.timeIntervalSince1970 * 1000))
+        case .millisecondsSince1970: String(Int64(value.timeIntervalSince1970 * 1000))
         case let .formatted(formatter): formatter.string(from: value)
         case let .custom(closure): closure(value)
         }
@@ -205,38 +203,21 @@ private extension URLQueryEncoder {
         }
     }
 
-    // TODO: refactor
     func append(_ value: String, forKey codingPath: [CodingKey]) {
-        guard !codingPath.isEmpty else {
-            return // Should never happen
-        }
-        let key = codingPath[0].stringValue
-        if _explode {
-            if codingPath.count == 2 { // Encoding an object
-                if _isDeepObject {
-                    queryItems.append(URLQueryItem(name: "\(key)[\(codingPath[1].stringValue)]", value: value))
-                } else {
-                    queryItems.append(URLQueryItem(name: codingPath[1].stringValue, value: value))
-                }
-            } else {
-                queryItems.append(URLQueryItem(name: key, value: value))
-            }
+        guard let key = codingPath.first?.stringValue else { return }
+        let property = codingPath.count == 2 ? codingPath[1].stringValue : nil
+
+        if _isDeepObject, let property {
+            queryItems.append(URLQueryItem(name: "\(key)[\(property)]", value: value))
+        } else if _explode {
+            queryItems.append(URLQueryItem(name: property ?? key, value: value))
         } else {
-            if codingPath.count == 2 { // Encoding an object
-                let newValue = "\(codingPath[1].stringValue),\(value)"
-                if var queryItem = queryItems.last, queryItem.name == key {
-                    queryItem.value = [queryItem.value, newValue].compactMap(\.self).joined(separator: ",")
-                    queryItems[queryItems.endIndex - 1] = queryItem
-                } else {
-                    queryItems.append(URLQueryItem(name: key, value: newValue))
-                }
-            } else { // Encoding an array or a primitive value
-                if var queryItem = queryItems.last, queryItem.name == key {
-                    queryItem.value = [queryItem.value, value].compactMap(\.self).joined(separator: _delimiter)
-                    queryItems[queryItems.endIndex - 1] = queryItem
-                } else {
-                    queryItems.append(URLQueryItem(name: key, value: value))
-                }
+            let item = property.map { "\($0),\(value)" } ?? value
+            if let last = queryItems.last, last.name == key, let previous = last.value {
+                let separator = property == nil ? _delimiter : ","
+                queryItems[queryItems.endIndex - 1].value = previous + separator + item
+            } else {
+                queryItems.append(URLQueryItem(name: key, value: item))
             }
         }
     }
@@ -254,11 +235,11 @@ private struct _URLQueryEncoder: Encoder {
     }
 
     func unkeyedContainer() -> UnkeyedEncodingContainer {
-        UnkeyedContanier(encoder: encoder, codingPath: codingPath)
+        UnkeyedContainer(encoder: encoder, codingPath: codingPath)
     }
 
     func singleValueContainer() -> SingleValueEncodingContainer {
-        SingleValueContanier(encoder: encoder, codingPath: codingPath)
+        SingleValueContainer(encoder: encoder, codingPath: codingPath)
     }
 }
 
@@ -281,7 +262,7 @@ private struct KeyedContainer<Key: CodingKey>: KeyedEncodingContainerProtocol {
 
     func nestedUnkeyedContainer(forKey key: Key) -> UnkeyedEncodingContainer {
         assertionFailure("URLQueryEncoder doesn't support nested objects")
-        return UnkeyedContanier(encoder: encoder, codingPath: codingPath + [key])
+        return UnkeyedContainer(encoder: encoder, codingPath: codingPath + [key])
     }
 
     func superEncoder() -> Encoder {
@@ -295,7 +276,7 @@ private struct KeyedContainer<Key: CodingKey>: KeyedEncodingContainerProtocol {
     }
 }
 
-private final class UnkeyedContanier: UnkeyedEncodingContainer {
+private final class UnkeyedContainer: UnkeyedEncodingContainer {
     var encoder: URLQueryEncoder
     var codingPath: [CodingKey]
 
@@ -332,7 +313,7 @@ private final class UnkeyedContanier: UnkeyedEncodingContainer {
     }
 }
 
-private struct SingleValueContanier: SingleValueEncodingContainer {
+private struct SingleValueContainer: SingleValueEncodingContainer {
     let encoder: URLQueryEncoder
     var codingPath: [CodingKey]
 

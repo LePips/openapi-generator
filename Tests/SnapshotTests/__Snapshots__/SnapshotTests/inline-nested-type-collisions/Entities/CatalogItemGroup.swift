@@ -8,6 +8,7 @@ public struct CatalogItemGroup: Codable {
     public var attributes: Attributes?
     public var data: [DataItem]?
     public var id: String?
+    public var rows: [Row]?
 
     public struct Attributes: Codable {
         public var groupKind: String?
@@ -58,16 +59,18 @@ public struct CatalogItemGroup: Codable {
         }
     }
 
-    public init(attributes: Attributes? = nil, data: [DataItem]? = nil, id: String? = nil) {
+    public init(attributes: Attributes? = nil, data: [DataItem]? = nil, id: String? = nil, rows: [Row]? = nil) {
         self.attributes = attributes
         self.data = data
         self.id = id
+        self.rows = rows
     }
 
     public enum CodingKeys: String, CodingKey {
         case attributes = "attributes"
         case data = "data"
         case id = "id"
+        case rows = "rows"
     }
 
     public init(from decoder: Decoder) throws {
@@ -75,6 +78,7 @@ public struct CatalogItemGroup: Codable {
         self.attributes = try values.decodeIfPresent(Attributes.self, forKey: .attributes)
         self.data = try values.decodeIfPresent([DataItem].self, forKey: .data)
         self.id = try values.decodeIfPresent(String.self, forKey: .id)
+        self.rows = try values.decodeIfPresent([Row].self, forKey: .rows)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -82,5 +86,6 @@ public struct CatalogItemGroup: Codable {
         try values.encodeIfPresent(attributes, forKey: .attributes)
         try values.encodeIfPresent(data, forKey: .data)
         try values.encodeIfPresent(id, forKey: .id)
+        try values.encodeIfPresent(rows, forKey: .rows)
     }
 }

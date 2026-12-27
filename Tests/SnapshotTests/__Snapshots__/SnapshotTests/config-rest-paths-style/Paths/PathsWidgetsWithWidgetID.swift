@@ -7,7 +7,7 @@ import Get
 
 extension Paths.Widgets {
     public func widgetID(_ widgetID: Int) -> WithWidgetID {
-        WithWidgetID(path: "\(path)/\(widgetID)")
+        WithWidgetID(path: self.path + "/\(segment: widgetID)")
     }
 
     public struct WithWidgetID {
@@ -15,7 +15,7 @@ extension Paths.Widgets {
         public let path: String
 
         public func post(parameters: PostParameters, name: String) -> Request<PostResponse> {
-            Request(path: path, method: "POST", query: parameters.asQuery, body: ["name": name], id: "createWidget")
+            Request(path: self.path, method: "POST", query: parameters.asQuery, body: ["name": name], id: "createWidget")
         }
 
         public struct PostResponse: Codable {

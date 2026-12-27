@@ -20,9 +20,7 @@ extension CodeGen {
                 operation: operation,
                 operationID: operationID,
                 baseName: names.type(operationID),
-                memberName: names.property(operationID),
-                isStatic: true,
-                usesStoredPath: false
+                memberName: names.property(operationID)
             )
             let filename = names.type(operationID).rawValue
             return .operation(OperationPathFileJob(filename: filename, declaration: declaration))

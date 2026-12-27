@@ -4,7 +4,7 @@
 
 import Foundation
 
-public struct Info: Sendable {
+extension APIClient {
     public var title: String {
         "Config Helper Options"
     }

@@ -2,57 +2,35 @@ import Foundation
 import OpenAPIKit30
 
 extension CodeGen {
-    func entityFileJobs() throws -> [EntityFileJob] {
-        let jobs = plan.document.components.schemas.compactMap { key, schema -> (TypeName, JSONSchema)? in
-            guard let name = typeName(for: key), shouldGenerateEntity(name.rawValue) else { return nil }
-            guard !shouldRemoveDeprecated(schema.coreContext?.deprecated ?? false) else { return nil }
-            return (name, schema)
-        }
-        state.topLevelTypes = Set(jobs.map(\.0))
-
-        let declarations = try jobs.map { name, schema in
-            try makeDeclaration(name: name, schema: schema, context: .init())
-        }
-
-        for declaration in declarations {
-            if let entity = declaration as? EntityDecl {
-                state.madeSchemas[entity.name] = entity
+    func makeEntities() throws -> [SwiftDecl] {
+        try plan.document.components.schemas.compactMap { key, schema in
+            let name = entityTypeName(key.rawValue)
+            guard shouldGenerateEntity(name.rawValue), !shouldRemoveDeprecated(schema.coreContext?.deprecated ?? false) else { return nil }
+            let declaration = try makeDeclaration(name: name, schema: schema, context: .init())
+            if plan.config.inlineTypealiases, let alias = declaration as? TypealiasDecl {
+                return alias.nested
             }
-        }
-
-        return zip(jobs, declarations).map { job, declaration in
-            EntityFileJob(name: job.0, declaration: declaration)
+            return declaration
         }
     }
 
-    func renderEntityFiles(_ jobs: [EntityFileJob]) throws -> [GeneratedFile] {
-        try jobs.compactMap { job in
-            let declaration = job.declaration
-            if declaration is TypealiasDecl {
-                return nil
-            }
+    func renderEntityFiles(_ entities: [SwiftDecl]) throws -> [GeneratedFile] {
+        try entities.map { entity in
             let source = try sourceFile(
                 imports: plan.config.entities.imports,
-                body: render(declaration)
+                body: render(entity)
             )
             return GeneratedFile(
-                relativePath: "Entities/\(template(plan.config.entities.filenameTemplate, job.name.rawValue))",
+                relativePath: "Entities/\(template(plan.config.entities.filenameTemplate, entity.name.rawValue))",
                 contents: source
             )
         }
     }
 
-    func typeName(for key: OpenAPI.ComponentKey) -> TypeName? {
-        if let cached = state.componentTypeNames[key.rawValue] {
-            return cached
-        }
-        var rawName = key.rawValue
-        if let renamed = plan.config.rename.entities[names.type(rawName).rawValue] ?? plan.config.rename.entities[rawName] {
-            rawName = renamed
-        }
-        let name = names.type(template(plan.config.entities.nameTemplate, rawName))
-        state.componentTypeNames[key.rawValue] = name
-        return name
+    func entityTypeName(_ rawName: String) -> TypeName {
+        let renames = plan.config.rename.entities
+        let renamed = renames[names.type(rawName).rawValue] ?? renames[rawName] ?? rawName
+        return names.type(template(plan.config.entities.nameTemplate, renamed))
     }
 
     func shouldGenerateEntity(_ name: String) -> Bool {
@@ -79,17 +57,11 @@ extension CodeGen {
             return try makeObject(name: name, info: info, details: details, context: context)
         case let .array(_, details):
             guard let item = details.items else { throw GeneratorError("Missing array item type") }
-            let itemName = names.type(singularized(name.rawValue))
-            let itemDeclaration = try makeDeclaration(name: itemName, schema: item, context: context)
-            if let alias = itemDeclaration as? TypealiasDecl {
-                return TypealiasDecl(name: name, type: .array(alias.type), nested: alias.nested)
-            }
-            return TypealiasDecl(name: name, type: .array(.userDefined(itemName)), nested: itemDeclaration)
-        case let .all(schemas, _) where schemas.count == 1:
-            return try makeDeclaration(name: name, schema: schemas[0], context: context)
-        case let .one(schemas, _) where schemas.count == 1:
-            return try makeDeclaration(name: name, schema: schemas[0], context: context)
-        case let .any(schemas, _) where schemas.count == 1:
+            let element = try typeIdentifier(for: item, fallback: singularized(name.rawValue), context: context)
+            return TypealiasDecl(name: name, type: .array(element.type), nested: element.nested)
+        case let .all(schemas, _) where schemas.count == 1,
+             let .one(schemas, _) where schemas.count == 1,
+             let .any(schemas, _) where schemas.count == 1:
             return try makeDeclaration(name: name, schema: schemas[0], context: context)
         case let .all(schemas, info):
             return try makeAllOf(name: name, schemas: schemas, info: info, context: context)
@@ -100,7 +72,6 @@ extension CodeGen {
         case let .reference(reference, _):
             return try TypealiasDecl(name: name, type: referenceType(reference, context: context))
         case .fragment:
-            state.usage.usesAnyJSON = true
             return TypealiasDecl(name: name, type: .userDefined(TypeName("AnyJSON")))
         case .not:
             throw GeneratorError("Unsupported schema 'not' for \(name.rawValue)")
@@ -113,69 +84,50 @@ extension CodeGen {
         details: JSONSchema.ObjectContext,
         context: MakeContext
     ) throws -> SwiftDecl {
-        if let dictionary = try dictionaryType(key: name.rawValue, info: info, details: details, context: context) {
+        if let dictionary = try dictionaryType(key: name.rawValue, details: details, context: context) {
             return TypealiasDecl(name: name, type: dictionary.type, nested: dictionary.nested)
         }
 
         var context = context
-        let entity = EntityDecl(name: name, kind: .object, metadata: .init(info), isForm: context.isFormEncoding)
+        let entity = EntityDecl(name: name, kind: .object, metadata: .init(info))
         context.parents.append(entity)
 
-        let properties: [Property] = try details.properties.keys.compactMap { key in
-            guard !isExcludedProperty(key: key, from: name) else { return nil }
-            guard let schema = details.properties[key] else { return nil }
-            guard !shouldRemoveDeprecated(schema.coreContext?.deprecated ?? false) else { return nil }
-            let property = try makeProperty(
-                key: key,
-                schema: schema,
-                isRequired: details.requiredProperties.contains(key),
-                context: context,
-                isInlined: true
-            )
-            return isExcludedProperty(property, from: name) ? nil : property
-        }.filter { !$0.type.isVoid }.removingDuplicates(by: \.name)
+        let properties = try objectProperties(details, name: name, context: context)
+            .filter { !$0.type.isVoid }.removingDuplicates(by: \.name)
         entity.properties = sortedProperties(properties)
         entity.protocols = protocols(for: entity, context: context)
         return entity
     }
 
+    private func objectProperties(_ details: JSONSchema.ObjectContext, name: TypeName, context: MakeContext) throws -> [Property] {
+        try details.properties.compactMap { key, schema in
+            guard !isExcludedProperty(key: key, from: name),
+                  !shouldRemoveDeprecated(schema.coreContext?.deprecated ?? false) else { return nil }
+            let property = try makeProperty(
+                key: key,
+                schema: schema,
+                isRequired: details.requiredProperties.contains(key),
+                context: context
+            )
+            return isExcludedProperty(property, from: name) ? nil : property
+        }
+    }
+
     func makeAllOf(name: TypeName, schemas: [JSONSchema], info: JSONSchemaContext, context: MakeContext) throws -> SwiftDecl {
         var context = context
-        let entity = EntityDecl(name: name, kind: .allOf, metadata: .init(info), isForm: context.isFormEncoding)
+        let entity = EntityDecl(name: name, kind: .allOf, metadata: .init(info))
         context.parents.append(entity)
 
         entity.properties = try schemas.flatMap { schema -> [Property] in
             switch schema.value {
             case let .object(_, details):
-                return try details.properties.keys.compactMap { key in
-                    guard !isExcludedProperty(key: key, from: name) else { return nil }
-                    guard !shouldRemoveDeprecated(details.properties[key]?.coreContext?.deprecated ?? false) else { return nil }
-                    let property = try makeProperty(
-                        key: key,
-                        schema: details.properties[key]!,
-                        isRequired: details.requiredProperties.contains(key),
-                        context: context,
-                        isInlined: true
-                    )
-                    return isExcludedProperty(property, from: name) ? nil : property
-                }
+                return try objectProperties(details, name: name, context: context)
             case let .reference(reference, _):
                 if plan.config.entities.inlineReferencedSchemas,
                    let referenced = referencedSchema(for: reference),
                    case let .object(_, details) = referenced.value
                 {
-                    return try details.properties.keys.compactMap { key in
-                        guard !isExcludedProperty(key: key, from: name) else { return nil }
-                        guard !shouldRemoveDeprecated(details.properties[key]?.coreContext?.deprecated ?? false) else { return nil }
-                        let property = try makeProperty(
-                            key: key,
-                            schema: details.properties[key]!,
-                            isRequired: details.requiredProperties.contains(key),
-                            context: context,
-                            isInlined: true
-                        )
-                        return isExcludedProperty(property, from: name) ? nil : property
-                    }
+                    return try objectProperties(details, name: name, context: context)
                 }
                 let type = try referenceType(reference, context: context)
                 return [Property(
@@ -183,12 +135,11 @@ extension CodeGen {
                     type: type,
                     isOptional: false,
                     key: type.name.rawValue,
-                    metadata: .init(schema.coreContext),
-                    isInlined: false
+                    metadata: .init(schema.coreContext)
                 )]
             default:
-                let typeName = makeTypeName(for: schema, fallback: "Object", context: context)
-                return try [makeProperty(key: typeName.rawValue, schema: schema, isRequired: true, context: context, isInlined: true)]
+                let typeName = makeTypeName(for: schema, fallback: "Object")
+                return try [makeProperty(key: typeName.rawValue, schema: schema, isRequired: true, context: context)]
             }
         }.removingDuplicates(by: \.name)
         entity.properties = sortedProperties(entity.properties)
@@ -216,7 +167,7 @@ extension CodeGen {
 
     func makeAnyOf(name: TypeName, schemas: [JSONSchema], info: JSONSchemaContext, context: MakeContext) throws -> SwiftDecl {
         var context = context
-        let entity = EntityDecl(name: name, kind: .anyOf, metadata: .init(info), isForm: context.isFormEncoding)
+        let entity = EntityDecl(name: name, kind: .anyOf, metadata: .init(info))
         context.parents.append(entity)
         entity.properties = try makeVariantProperties(schemas: schemas, context: context).filter { !$0.type.isVoid }
         entity.protocols = protocols(for: entity, context: context)
@@ -225,7 +176,7 @@ extension CodeGen {
 
     func makeOneOf(name: TypeName, schemas: [JSONSchema], info: JSONSchemaContext, context: MakeContext) throws -> SwiftDecl {
         var context = context
-        let entity = EntityDecl(name: name, kind: .oneOf, metadata: .init(info), isForm: context.isFormEncoding)
+        let entity = EntityDecl(name: name, kind: .oneOf, metadata: .init(info))
         context.parents.append(entity)
         entity.properties = try makeVariantProperties(schemas: schemas, context: context).removingDuplicates(by: \.type)
         entity.protocols = protocols(for: entity, context: context)
@@ -234,7 +185,7 @@ extension CodeGen {
     }
 
     func makeVariantProperties(schemas: [JSONSchema], context: MakeContext) throws -> [Property] {
-        let typeNames = schemas.map { makeTypeName(for: $0, fallback: "Object", context: context).rawValue }.disambiguateDuplicateNames()
+        let typeNames = schemas.map { makeTypeName(for: $0, fallback: "Object").rawValue }.disambiguateDuplicateNames()
         return try zip(typeNames, schemas).map { key, schema in
             try makeProperty(key: key, schema: schema, isRequired: false, context: context)
         }
@@ -257,8 +208,7 @@ extension CodeGen {
         key: String,
         schema: JSONSchema,
         isRequired: Bool,
-        context: MakeContext,
-        isInlined: Bool? = nil
+        context: MakeContext
     ) throws -> Property {
         let renamedKey = renamedProperty(key: key, context: context)
         let overridePropertyName = makePropertyName(for: renamedKey, schema: schema)
@@ -270,14 +220,12 @@ extension CodeGen {
             type = (.builtin(TypeName(overriddenType)), nil)
             propertyName = overridePropertyName
         } else {
-            var typeContext = context
-            type = try typeIdentifier(for: schema, fallback: key, context: &typeContext)
+            type = try typeIdentifier(for: schema, fallback: key, context: context)
             propertyName = makePropertyName(for: renamedKey, type: type.type)
         }
 
-        let nullable = schema.coreContext?.nullable ?? false
         let resolvedType = type.type
-        let isOptional = !isRequired || nullable
+        let isOptional = !isRequired || isNullable(schema)
 
         var defaultValue: String?
         if plan.config.entities.defaultValues, resolvedType.isBool {
@@ -286,9 +234,6 @@ extension CodeGen {
 
         let qualified = "\(context.parents.first?.name.rawValue ?? "").\(propertyName.rawValue.trimmingCharacters(in: .ticks))"
         let isIndirect = plan.config.entities.indirectProperties.contains(qualified)
-        if isIndirect {
-            state.usage.usesIndirect = true
-        }
 
         return Property(
             name: propertyName,
@@ -298,7 +243,6 @@ extension CodeGen {
             defaultValue: defaultValue,
             metadata: .init(schema.coreContext),
             nested: type.nested,
-            isInlined: isInlined,
             isIndirect: isIndirect
         )
     }
@@ -332,10 +276,9 @@ extension CodeGen {
     func typeIdentifier(
         for schema: JSONSchema,
         fallback: String,
-        context: inout MakeContext
+        context: MakeContext
     ) throws -> (type: SwiftType, nested: SwiftDecl?) {
-        let name = usesInlineTypeName(for: schema) ? inlineTypeName(fallback: fallback) : names.type(fallback)
-        let declaration = try makeDeclaration(name: name, schema: schema, context: context)
+        let declaration = try makeDeclaration(name: names.type(fallback), schema: schema, context: context)
         if let alias = declaration as? TypealiasDecl {
             return (alias.type, alias.nested)
         }
@@ -344,34 +287,27 @@ extension CodeGen {
 
     func referenceType(_ reference: JSONReference<JSONSchema>, context: MakeContext) throws -> SwiftType {
         guard let referenceName = reference.name else { throw GeneratorError("Reference name is missing") }
-        let canInlineTypealias = plan.config.inlineTypealiases && !context.parents.contains(where: { $0.name.rawValue == referenceName })
+        let canInlineTypealias = !context.parents.contains(where: { $0.name.rawValue == referenceName })
         let cacheKey = ReferenceTypeCacheKey(
             referenceName: referenceName,
-            namespace: context.namespace,
             canInlineTypealias: canInlineTypealias
         )
         if let cached = state.referenceTypes[cacheKey] {
             return cached
         }
         if let key = OpenAPI.ComponentKey(rawValue: referenceName), plan.document.components.schemas[key] == nil {
-            state.usage.usesAnyJSON = true
             let type = SwiftType.userDefined(TypeName("AnyJSON"))
             state.referenceTypes[cacheKey] = type
             return type
         }
-        if canInlineTypealias,
-           let key = OpenAPI.ComponentKey(rawValue: referenceName),
-           let schema = plan.document.components.schemas[key]
-        {
-            if let inlineType = try inlineTypealiasType(name: names.type(referenceName), schema: schema, context: context) {
-                let type = inlineType.namespace(context.namespace)
-                state.referenceTypes[cacheKey] = type
-                return type
-            }
-        }
-        let renamed = plan.config.rename.entities[referenceName] ?? referenceName
-        let templated = template(plan.config.entities.nameTemplate, renamed)
-        let type = SwiftType.userDefined(names.type(templated).namespace(context.namespace))
+        let typeName = entityTypeName(referenceName)
+        let named = SwiftType.userDefined(typeName)
+        // A recursive reference must keep its name when resolving an alias's underlying type.
+        state.referenceTypes[cacheKey] = named
+        guard canInlineTypealias, let schema = referencedSchema(for: reference),
+              let underlying = try inlineTypealiasType(name: typeName, schema: schema, context: context)
+        else { return named }
+        let type: SwiftType = plan.config.inlineTypealiases ? underlying : .alias(typeName, underlying)
         state.referenceTypes[cacheKey] = type
         return type
     }
@@ -392,22 +328,14 @@ extension CodeGen {
         case let .array(_, details):
             guard let item = details.items else { throw GeneratorError("Missing array item type") }
             let itemName = names.type(singularized(name.rawValue))
-            if let itemType = try inlineTypealiasType(name: itemName, schema: item, context: context) {
-                return .array(itemType)
-            }
-            return .array(.userDefined(itemName))
-        case let .all(schemas, _) where schemas.count == 1:
+            let itemType = try inlineTypealiasType(name: itemName, schema: item, context: context) ?? .userDefined(itemName)
+            return .array(itemType)
+        case let .all(schemas, _), let .one(schemas, _), let .any(schemas, _):
+            guard schemas.count == 1 else { return nil }
             return try inlineTypealiasType(name: name, schema: schemas[0], context: context)
-        case let .one(schemas, _) where schemas.count == 1:
-            return try inlineTypealiasType(name: name, schema: schemas[0], context: context)
-        case let .any(schemas, _) where schemas.count == 1:
-            return try inlineTypealiasType(name: name, schema: schemas[0], context: context)
-        case .all, .one, .any:
-            return nil
         case let .reference(reference, _):
             return try referenceType(reference, context: context)
         case .fragment:
-            state.usage.usesAnyJSON = true
             return .userDefined(TypeName("AnyJSON"))
         case let .object(_, details):
             return try inlineDictionaryType(name: name, details: details, context: context)
@@ -428,14 +356,11 @@ extension CodeGen {
                 return .builtin("Void")
             }
             guard details.properties.isEmpty else { return nil }
-            state.usage.usesAnyJSON = true
             return .dictionary(value: .userDefined(TypeName("AnyJSON")))
         case let .b(schema):
             let nestedName = names.type(singularized(name.rawValue))
-            if let valueType = try inlineTypealiasType(name: nestedName, schema: schema, context: context) {
-                return .dictionary(value: valueType)
-            }
-            return .dictionary(value: .userDefined(nestedName))
+            let valueType = try inlineTypealiasType(name: nestedName, schema: schema, context: context) ?? .userDefined(nestedName)
+            return .dictionary(value: valueType, nullableValues: isNullable(schema))
         }
     }
 
@@ -446,7 +371,6 @@ extension CodeGen {
 
     func dictionaryType(
         key: String,
-        info _: JSONSchemaContext,
         details: JSONSchema.ObjectContext,
         context: MakeContext
     ) throws -> (type: SwiftType, nested: SwiftDecl?)? {
@@ -459,16 +383,23 @@ extension CodeGen {
             if !details.properties.isEmpty {
                 return nil
             }
-            state.usage.usesAnyJSON = true
             return (.dictionary(value: .userDefined(TypeName("AnyJSON"))), nil)
         case let .b(schema):
-            let nestedName = names.type(singularized(key))
-            let declaration = try makeDeclaration(name: nestedName, schema: schema, context: context)
-            if let alias = declaration as? TypealiasDecl {
-                return (.dictionary(value: alias.type), alias.nested)
-            }
-            return (.dictionary(value: .userDefined(nestedName)), declaration)
+            let value = try typeIdentifier(for: schema, fallback: singularized(key), context: context)
+            return (.dictionary(value: value.type, nullableValues: isNullable(schema)), value.nested)
         }
+    }
+
+    private func isNullable(_ value: JSONSchema) -> Bool {
+        var schema = value
+        var visited = Set<JSONReference<JSONSchema>>()
+        while case let .reference(reference, _) = schema.value,
+              visited.insert(reference).inserted,
+              let target = referencedSchema(for: reference)
+        {
+            schema = target
+        }
+        return schema.nullable
     }
 
     func discriminator(info: JSONSchemaContext, properties: [Property], context: MakeContext) throws -> Discriminator? {

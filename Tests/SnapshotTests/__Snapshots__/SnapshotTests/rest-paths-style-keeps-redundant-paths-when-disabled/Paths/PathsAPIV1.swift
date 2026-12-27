@@ -7,7 +7,7 @@ import Get
 
 extension Paths.API {
     public var v1: V1 {
-        V1(path: "\(path)/v1")
+        V1(path: self.path + "/v1")
     }
 
     public struct V1 {

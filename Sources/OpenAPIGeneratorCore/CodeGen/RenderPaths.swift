@@ -21,10 +21,11 @@ extension CodeGen {
         )
         let params = declaration.parameters.map(\.signature).joined(separator: ", ")
         let ownership = declaration.isStatic ? "static " : ""
+        let response = "\(declaration.responseType)\(declaration.isResponseOptional ? "?" : "")"
         let signature = if params.isEmpty {
-            "\(access)\(ownership)var \(declaration.name.rawValue): Request<\(declaration.responseType)>"
+            "\(access)\(ownership)var \(declaration.name.rawValue): Request<\(response)>"
         } else {
-            "\(access)\(ownership)func \(declaration.name.rawValue)(\(params)) -> Request<\(declaration.responseType)>"
+            "\(access)\(ownership)func \(declaration.name.rawValue)(\(params)) -> Request<\(response)>"
         }
         let member = """
         \(comments)\(signature) {

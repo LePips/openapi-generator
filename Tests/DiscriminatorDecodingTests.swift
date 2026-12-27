@@ -27,9 +27,6 @@ struct DiscriminatorDecodingTests {
             document: FileDecoder<OpenAPI.Document>(url: specURL).load(),
             outputURL: directory
         )
-        let files = try plan.generatedFiles()
-        try plan.write(files)
-
         // Compile and execute the generated models: a snapshot alone cannot detect
         // a synthesized Decodable implementation reading the wrong JSON key.
         let main = #"""
@@ -78,25 +75,6 @@ struct DiscriminatorDecodingTests {
             exit(1)
         }
         """#
-        let mainURL = directory.appending(path: "main.swift")
-        try main.write(to: mainURL, atomically: true, encoding: .utf8)
-        let executableURL = directory.appending(path: "verify")
-        let sourcePaths = files.filter { $0.relativePath.hasSuffix(".swift") }
-            .map { directory.appending(path: $0.relativePath).path }
-        try run("/usr/bin/env", arguments: ["swiftc"] + sourcePaths + [mainURL.path, "-o", executableURL.path])
-        try run(executableURL.path, arguments: [])
-    }
-
-    private func run(_ executable: String, arguments: [String]) throws {
-        let process = Process()
-        process.executableURL = URL(filePath: executable)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try process.run()
-        let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        try #require(process.terminationStatus == 0, "\(String(decoding: output, as: UTF8.self))")
+        try plan.verifyGeneratedCode(main: main)
     }
 }

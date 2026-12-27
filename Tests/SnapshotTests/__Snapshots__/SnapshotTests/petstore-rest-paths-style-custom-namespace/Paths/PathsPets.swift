@@ -16,7 +16,7 @@ extension APIRoutes {
 
         /// List all pets
         public func get(limit: Int32? = nil) -> Request<[Pet]> {
-            Request(path: path, method: "GET", query: makeGetQuery(limit), id: "listPets")
+            Request(path: self.path, method: "GET", query: makeGetQuery(limit), id: "listPets")
         }
 
         private func makeGetQuery(_ limit: Int32?) -> [(String, String?)] {
@@ -27,7 +27,7 @@ extension APIRoutes {
 
         /// Create a pet
         public var post: Request<Void> {
-            Request(path: path, method: "POST", id: "createPets")
+            Request(path: self.path, method: "POST", id: "createPets")
         }
     }
 }

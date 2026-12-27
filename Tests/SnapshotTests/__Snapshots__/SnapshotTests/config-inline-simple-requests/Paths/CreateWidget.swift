@@ -7,7 +7,7 @@ import Get
 
 extension Paths {
     public static func createWidget(widgetID: Int, parameters: CreateWidgetParameters, _ body: CreateWidgetRequest) -> Request<CreateWidgetResponse> {
-        Request(path: "/widgets/\(widgetID)", method: "POST", query: parameters.asQuery, body: body, id: "createWidget")
+        Request(path: "/widgets/\(segment: widgetID)", method: "POST", query: parameters.asQuery, body: body, id: "createWidget")
     }
 
     public struct CreateWidgetResponse: Codable {

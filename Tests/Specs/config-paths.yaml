@@ -43,6 +43,38 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/WidgetResponse"
+  /validation:
+    post:
+      operationId: validateText
+      requestBody:
+        $ref: "#/components/requestBodies/Text"
+      responses:
+        "204":
+          description: No result
+        "200":
+          $ref: "#/components/responses/Validation"
+  /batches:
+    post:
+      operationId: uploadBatch
+      requestBody:
+        required: true
+        content:
+          application/vnd.example+json:
+            schema:
+              type: array
+              items:
+                type: object
+                required: [name]
+                properties:
+                  name: { type: string }
+      responses:
+        "200":
+          description: Receipt
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Receipt" }
+        "205":
+          description: No receipt
   /ignored:
     get:
       operationId: ignored
@@ -50,7 +82,19 @@ paths:
         "204":
           description: Empty response
 components:
+  schemas:
+    Receipt: { type: string }
+  requestBodies:
+    Text:
+      content:
+        text/plain:
+          schema: { type: string }
   responses:
+    Validation:
+      description: Result
+      content:
+        application/json:
+          schema: { type: boolean }
     WidgetResponse:
       description: Widget response
       content:

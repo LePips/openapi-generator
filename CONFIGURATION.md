@@ -36,7 +36,9 @@ Configuration files may be written as YAML or JSON and passed with `--config` or
   - [`stringEnums`](#entitiesstringenums)
 - [`extensions`](#extensions)
   - [`emit`](#extensionsemit)
+  - [`infoExtension`](#extensionsinfoextension)
   - [`infoName`](#extensionsinfoname)
+  - [`queryDateFormatter`](#extensionsquerydateformatter)
 - [`fileHeader`](#fileheader)
 - [`generate`](#generate)
 - [`inlineTypealiases`](#inlinetypealiases)
@@ -162,16 +164,16 @@ import Foundation
 Type: `[entities | paths | package]`  
 Default: `[entities, paths]`
 
-Selects which outputs to write.
+Selects which outputs to write. The [helper files](#extensionsemit) are configured separately.
 
 - `entities` writes schema models.
 - `paths` writes request builders.
 - `package` writes a `Package.swift` and places generated sources under `Sources/`.
-  - [`module`](#module) must not be empty
-  - **Note:** Only provided as a template and only recommended for initial generation.
+  - Set [`module`](#module) to a nonempty name.
+  - Use this option for initial generation. Subsequent runs with `package` enabled overwrite the manifest.
 
 > [!IMPORTANT]
-> This generator does not remove existing files. To ensure proper generation within a pre-existing package/folder, delete the prior output as part of your own generation steps.
+> The generator leaves obsolete files in place. Keep generated sources in a dedicated directory and clear that directory before regenerating.
 
 <details>
 <summary>Example</summary>
@@ -207,7 +209,7 @@ Sources/Extensions/Paths.swift
 Type: `Bool`  
 Default: `true`
 
-Uses the underlying Swift type directly when a schema can be represented as a simple typealias.
+By default, references to a component that represents a primitive, array, or dictionary use the underlying Swift type. Set this to `false` to generate a named type alias and use it at reference sites. Inline object definitions inside arrays and dictionaries still generate Swift types in either mode.
 
 <details>
 <summary>Example</summary>
@@ -415,7 +417,7 @@ public struct User: Codable {}
 Type: `[String: String]`  
 Default: `[:]`
 
-Overrides Swift types for integer formats.
+Overrides Swift types for integer formats. Models, JSON bodies, and query parameters use `Int32` for `int32` and `Int64` for `int64` by default. Integer path parameters default to `Int` and respect explicit format overrides.
 
 <details>
 <summary>Example</summary>
@@ -473,7 +475,7 @@ public var rating: Double
 Type: `[String: String]`  
 Default: `[:]`
 
-Overrides Swift types for string formats. Common keys include `date`, `date-time`, `uri`, `uuid`, `byte`, and `binary`.
+Overrides Swift types for string formats. Common keys include `date`, `date-time`, `uri`, `uuid`, `byte`, and `binary`. Non-integer path parameters always use `String`.
 
 If an override uses a type from another module, make sure to add that module to `entities.imports` or `paths.imports` as needed.
 
@@ -503,12 +505,14 @@ public var createdAt: String
 
 # Entities
 
+When an object’s `additionalProperties` schema allows null values, generated model decoders drop entries whose value is `null`. For example, `{"en":"Hello","fr":null}` becomes `["en": "Hello"]` in a `[String: String]` property. An optional dictionary that is missing or null stays `nil`. A dictionary containing only null entries becomes empty. Invalid values and nulls at nonnullable levels still cause decoding to fail.
+
 ## `entities.automaticIdentifiable`
 
 Type: `Bool`  
 Default: `false`
 
-Adds `Identifiable` to entities that have an `id` property.
+Adds `Identifiable` to entities with an `id` property of a built-in type.
 
 <details>
 <summary>Example</summary>
@@ -1135,7 +1139,7 @@ public var firstName: String
 Type: `Bool`  
 Default: `true`
 
-Generates Swift enums for string schemas.
+Generates Swift enums for string schemas with a fixed list of values. With `stringEnums: false`, references use the underlying string type unless [`inlineTypealiases`](#inlinetypealiases) is also disabled.
 
 <details>
 <summary>Example</summary>
@@ -1151,6 +1155,7 @@ Option:
 ```yaml
 entities:
   stringEnums: false
+inlineTypealiases: false
 ```
 
 Result:
@@ -1164,71 +1169,108 @@ public typealias Status = String
 
 # Extensions
 
-## `extensions.infoName`
+## `extensions.emit`
 
-Type: `string`
-Default: `Info`
+**Type** Array of helper names
 
-Sets the type name and filename for the generated OpenAPI document info helper.
+**Default** `[pathsNamespace, stringCodingKey, anyJSON, indirect, info]`
+
+This list selects the helpers to write under `Extensions/`. Setting it replaces the default list. Supply any omitted types your generated code still references.
+
+| Option | Output |
+| --- | --- |
+| `pathsNamespace` | An empty enum named by [`paths.namespace`](#pathsnamespace) for the generated request builders. |
+| `stringCodingKey` | The shared coding key, only when [`entities.codingStrategy`](#entitiescodingstrategy) is `stringCodingKey`. |
+| `anyJSON` | The `AnyJSON` type for arbitrary JSON values. |
+| `indirect` | The `Indirect` property wrapper for recursive models. |
+| `info` | Metadata from the document’s `info` object. |
+
+Two helpers are automatic, even with `emit: []`. The generator writes `OpenAPIPercentEncoding.swift` when paths interpolate parameters and `URLQueryEncoder.swift` when a request builder uses the query encoder.
 
 <details>
 <summary>Example</summary>
 
-Default:
-```swift
-public struct Info: Sendable {
-    // ...
-}
+To generate models with string coding keys and no other helpers, use the following configuration.
+
+```yaml
+generate: [entities]
+extensions:
+  emit: [stringCodingKey]
 ```
 
-Option:
+</details>
+
+## `extensions.infoExtension`
+
+**Type** `String?` · **Default** `null`
+
+Set this to the name of an existing Swift type to add the document metadata as instance properties. The generated file also declares the nested `Version` type and, when present in the document, `Contact` and `License`. The type must be visible in the generated module. Include `info` in [`extensions.emit`](#extensionsemit).
+
+<details>
+<summary>Example</summary>
+
+Given a client named `StoreClient`, this writes `Extensions/StoreInfo.swift`.
+
 ```yaml
 extensions:
-  infoName: APIInfo
+  infoExtension: StoreClient
+  infoName: StoreInfo
 ```
 
-Result:
+The generated extension makes the title and version available as `client.title` and `client.version`.
+
 ```swift
-public struct APIInfo: Sendable {
-    // ...
+extension StoreClient {
+    public var title: String { "Swagger Petstore" }
+    public var version: Version { "1.0.0" }
+    // Other metadata and nested types
 }
 ```
 
 </details>
 
-## `extensions.emit`
+## `extensions.infoName`
 
-Type: `[pathsNamespace | stringCodingKey | anyJSON | indirect | info]`  
-Default: `[pathsNamespace, stringCodingKey, anyJSON, indirect, info]`
+**Type** `String` · **Default** `Info`
 
-Controls helper files that may be generated when they are necessary.
-
-- `pathsNamespace` generates the namespace used for paths.
-- `stringCodingKey` generated the helper for string-keyed coding.
-- `anyJSON` generates the JSON value helper.
-- `indirect` generates the recursive value wrapper.
-- `info` generates OpenAPI document info.
+Sets the filename without the `.swift` suffix. When [`infoExtension`](#extensionsinfoextension) is unset, this also names the standalone metadata struct.
 
 <details>
 <summary>Example</summary>
 
-Default:
-```text
-Extensions/OpenAPIClient+Info.swift
-Extensions/Paths.swift
-Extensions/StringCodingKey.swift
-```
-
-Option:
 ```yaml
 extensions:
-  emit:
-    - stringCodingKey
+  infoName: APIInfo
 ```
 
-Result:
-```text
-Extensions/StringCodingKey.swift
+The generator writes `public struct APIInfo: Sendable` to `Extensions/APIInfo.swift`.
+
+</details>
+
+## `extensions.queryDateFormatter`
+
+**Type** `String?` · **Default** `null`
+
+The generated query encoder formats `Date` values as ISO 8601 timestamps with fractional seconds by default. To share your client’s formatting, provide a Swift type or formatter instance with a `string(from: Date) -> String` method. This setting affects the query encoder’s `.iso8601` strategy only. Request and response body coding is configured on your HTTP client.
+
+<details>
+<summary>Example</summary>
+
+```yaml
+extensions:
+  queryDateFormatter: APIDates
+```
+
+Define the formatter in your target, outside the generated directory. The encoder calls `APIDates.string(from: value)`. This example omits fractional seconds.
+
+```swift
+import Foundation
+
+enum APIDates {
+    static func string(from date: Date) -> String {
+        date.ISO8601Format()
+    }
+}
 ```
 
 </details>
@@ -1237,6 +1279,48 @@ Extensions/StringCodingKey.swift
 
 # Paths
 
+Both path styles accept raw parameter values and percent-encode each substitution as UTF-8. For `/tracks/{name}.{part}`, passing `name: "a/b"` and `part: 2` produces `/tracks/a%2Fb.2`. Passing `"a%2Fb"` encodes the percent sign again. Literal `.` and `..` values are escaped as well.
+
+> [!IMPORTANT]
+> The relative URL in a generated Get request already contains the encoded path. Get’s default base URL handling can turn `%2F` into `%252F`. If your parameters contain reserved characters, use `APIClientDelegate.client(_:makeURLForRequest:)` to join the paths with `URLComponents.percentEncodedPath` and apply `request.query` as query items.
+
+<details>
+<summary>Preserve encoded path segments with Get</summary>
+
+This example uses a base URL with a path prefix and no query. Generated paths start with `/`. The delegate keeps the prefix and escapes literal plus signs for servers that interpret `+` as a space.
+
+```swift
+import Foundation
+import Get
+
+struct PathDelegate: APIClientDelegate {
+    func client<T>(_ client: APIClient, makeURLForRequest request: Request<T>) throws -> URL? {
+        guard let path = request.url, path.scheme == nil,
+              let base = client.configuration.baseURL,
+              var url = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        else { return nil }
+
+        if url.percentEncodedPath.hasSuffix("/") {
+            url.percentEncodedPath.removeLast()
+        }
+        url.percentEncodedPath += path.path(percentEncoded: true)
+        if let query = request.query, !query.isEmpty {
+            url.queryItems = query.map(URLQueryItem.init)
+            url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        return url.url
+    }
+}
+
+let client = APIClient(baseURL: URL(string: "https://example.com/v1/")) {
+    $0.delegate = PathDelegate()
+}
+```
+
+</details>
+
+Path-level query parameters apply to every operation on that path. An operation can override a parameter with the same name and location. For `style: deepObject`, a query parameter named `options` with value `["codec": "aac"]` produces the query item `options[codec]=aac`.
+
 ## `paths.style`
 
 Type: `operations | rest`  
@@ -1244,7 +1328,7 @@ Default: `operations`
 
 Controls the shape of generated request builders.
 
-- `operations` writes a plain list of operation-id based members, such as `Paths.listPets(limit: nil)`.
+- `operations` uses each operation’s required `operationId` to name a static member, such as `Paths.listPets(limit: nil)`.
 - `rest` writes CreateAPI-style nested path components, such as `Paths.pets.get(limit: nil)` and `Paths.pets.petID("1").get`.
 
 <details>
@@ -1275,8 +1359,9 @@ Paths.pets.petID("1").get
 Type: `[String: String]`  
 Default: `[:]`
 
-Overrides request body Swift types by content type.
+Maps a media type to a Swift type for both request and response bodies. Keys match the full content type, including any parameters. Use [`paths.responseTypeOverrides`](#pathsresponsetypeoverrides) to customize just the response.
 
+By default, JSON bodies use the schema’s Swift type. Plain text uses `String` for UTF-8 and `Data` for other declared encodings. A plain text request without a declared charset sends `Content-Type: text/plain; charset=utf-8` when the body is present.
 
 <details>
 <summary>Example</summary>
@@ -1295,7 +1380,7 @@ paths:
 
 Result:
 ```swift
-public static func createUser(_ body: UserDraft) -> Request<User>
+public static func createUser(_ body: UserDraft) -> Request<UserDraft>
 ```
 
 </details>
@@ -1425,7 +1510,7 @@ import MyRuntime
 Type: `Int?`  
 Default: `2`
 
-Maximum number of query parameters to inline into path function parameters. If there are more query parameters, then a parameter type will be generated. Set to `null` to always generate a parameter type.
+Sets the maximum number of query parameters to expose directly on a request builder. Queries that exceed this limit, require nested types, or conflict with path argument names use a parameter struct. Set the limit to `null` to always use a struct for queries.
 
 <details>
 <summary>Example</summary>
@@ -1462,7 +1547,7 @@ public struct SearchUsersParameters {
 Type: `Bool`  
 Default: `true`
 
-Inlines simple request body values directly into path function parameters.
+Exposes a required, single-property request object as a function argument when the property needs no nested type and its name is available. Optional request bodies keep a separate body argument so callers can omit the entire body.
 
 <details>
 <summary>Example</summary>
@@ -1561,7 +1646,12 @@ Paths.api.v1.teams.get
 Type: `[String: String]`  
 Default: `[:]`
 
-Overrides response Swift types by generated response type name.
+By default, the generator uses the first successful response with a body. A successful response without a body, such as `204` or `205`, makes a typed response optional when both outcomes are possible. For example, a JSON Boolean and a `204` produce `Request<Bool?>`. Get handles empty `String` and `Data` responses directly. Operations with only empty successes return `Request<Void>`.
+
+There are two ways to override the response type.
+
+- For a single operation, use the original `operationId` converted to a Swift type name and append `Response`. For example, `getUser` becomes `GetUserResponse`. This takes precedence over component and media type overrides and sets the exact response type, even if the operation is renamed.
+- For a reusable response, use its key under `components.responses`, such as `UserDetails`. The override applies wherever that response is selected, and the usual rules for empty successes still apply.
 
 <details>
 <summary>Example</summary>
@@ -1681,7 +1771,7 @@ public static var getUser: Request<User>
 Type: `[String: String]`  
 Default: `[:]`
 
-Renames generated path function parameters.
+Renames query parameters by their generated Swift name or their original OpenAPI name. The request still uses the original query key.
 
 <details>
 <summary>Example</summary>

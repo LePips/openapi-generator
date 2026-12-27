@@ -63,6 +63,7 @@ struct SnapshotTests {
     @Test
     func `shared shape type deduplication coding keys`() throws {
         var config = Configuration()
+        config.inlineTypealiases = false
         config.entities.codingStrategy = .codingKeys
         config.entities.sharedShapeTypes = ["Address": "SharedAddress"]
         config.extensions.emit = [.pathsNamespace]
@@ -72,12 +73,27 @@ struct SnapshotTests {
             spec: "shared-shape-dedup.yaml",
             config: config,
             fileFilter: [
+                "Entities/DeliveryAddresses.swift",
                 "Entities/Organization.swift",
                 "Entities/SharedAddress.swift",
                 "Entities/User.swift",
                 "Paths/EchoAddress.swift",
                 "Paths/ValidateAddress.swift",
             ]
+        )
+    }
+
+    @Test
+    func `nullable dictionary values`() throws {
+        var config = Configuration()
+        config.inlineTypealiases = false
+        config.rename.entities = ["LabelMap": "Labels"]
+        config.entities.propertyTypeOverrides = ["Maps.custom": "Data"]
+        try DirectorySnapshot.assert(
+            named: "nullable-dictionary-values",
+            spec: "nullable-dictionary-values.yaml",
+            config: config,
+            fileFilter: ["Entities/Maps.swift", "Entities/Labels.swift"]
         )
     }
 
@@ -184,6 +200,19 @@ struct SnapshotTests {
             spec: "petstore.yaml",
             config: config,
             fileFilter: ["Paths/ListPets.swift"]
+        )
+    }
+
+    @Test(arguments: [Paths.Style.operations, .rest])
+    func `compound paths and deep object queries`(style: Paths.Style) throws {
+        var config = Configuration()
+        config.paths.style = style
+        config.dataTypes.integer["int64"] = "Int64"
+        try DirectorySnapshot.assert(
+            named: "path-segments-\(style.rawValue)",
+            spec: "path-segments.yaml",
+            config: config,
+            fileFilter: ["Paths/GetTrack.swift", "Paths/PathsTracksWithNamePart.swift"]
         )
     }
 
@@ -789,9 +818,31 @@ struct SnapshotTests {
     }
 
     @Test
-    func `config path response type overrides`() throws {
+    func `array request and raw response alias`() throws {
+        var config = pathConfig(path: "/batches")
+        config.inlineTypealiases = false
+        try DirectorySnapshot.assert(
+            named: "path-array-request-raw-response-alias",
+            spec: "config-paths.yaml",
+            config: config,
+            fileFilter: ["Paths/UploadBatch.swift"]
+        )
+    }
+
+    @Test
+    func `text request and optional JSON response`() throws {
+        try DirectorySnapshot.assert(
+            named: "path-text-request-optional-json-response",
+            spec: "config-paths.yaml",
+            config: pathConfig(path: "/validation"),
+            fileFilter: ["Paths/ValidateText.swift"]
+        )
+    }
+
+    @Test(arguments: ["WidgetResponse", "CreateWidgetResponse"])
+    func `config path response type overrides`(key: String) throws {
         var config = pathConfig()
-        config.paths.responseTypeOverrides = ["WidgetResponse": "WidgetEnvelope"]
+        config.paths.responseTypeOverrides = [key: "WidgetEnvelope"]
 
         try assertConfigPathSnapshot(named: "config-path-response-type-overrides", config: config)
     }
@@ -829,6 +880,7 @@ struct SnapshotTests {
     func `config extensions emit`() throws {
         var config = helperConfig()
         config.extensions.emit = [.info]
+        config.extensions.infoExtension = "APIClient"
 
         try DirectorySnapshot.assert(
             named: "config-extensions-emit",

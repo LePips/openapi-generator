@@ -2,10 +2,10 @@ import Foundation
 import OpenAPIKit30
 
 extension CodeGen {
-    func applySharedShapeDeduplication(entityJobs: inout [EntityFileJob], pathJobs: inout [PathFileJob]) throws {
+    func applySharedShapeDeduplication(entities: inout [SwiftDecl], pathJobs: inout [PathFileJob]) throws {
         guard !plan.config.entities.sharedShapeTypes.isEmpty else { return }
 
-        let records = collectShapeRecords(entityJobs: entityJobs, pathJobs: pathJobs)
+        let records = collectShapeRecords(entities: entities, pathJobs: pathJobs)
         let signaturesByID = Dictionary(uniqueKeysWithValues: records.map { ($0.id, shapeSignature(for: $0.declaration)) })
         let recordsBySignature = Dictionary(grouping: records) { signaturesByID[$0.id]! }
         let duplicatePools = recordsBySignature.filter { $0.value.count > 1 }
@@ -48,12 +48,12 @@ extension CodeGen {
             sharedRepresentatives.append((sharedName, representative))
         }
 
-        for index in entityJobs.indices {
-            entityJobs[index].declaration = rewriteDeclaration(
-                entityJobs[index].declaration,
+        entities = entities.compactMap { entity in
+            rewriteDeclaration(
+                entity,
                 objectReplacements: objectReplacements,
                 topLevelReplacements: topLevelReplacements
-            ) ?? entityJobs[index].declaration
+            )
         }
 
         for index in pathJobs.indices {
@@ -64,17 +64,9 @@ extension CodeGen {
             )
         }
 
-        entityJobs.removeAll { job in
-            guard !job.isShared, let entity = job.declaration as? EntityDecl else { return false }
-            return objectReplacements[ObjectIdentifier(entity)] != nil
+        entities += sharedRepresentatives.map { sharedName, representative in
+            cloneEntity(representative, named: sharedName)
         }
-
-        let sharedJobs = sharedRepresentatives.map { sharedName, representative in
-            let declaration = cloneEntity(representative, named: sharedName)
-            return EntityFileJob(name: sharedName, declaration: declaration, isShared: true)
-        }
-        entityJobs += sharedJobs
-        state.topLevelTypes.formUnion(sharedJobs.map(\.name))
     }
 }
 
@@ -93,7 +85,7 @@ private struct ShapeSignature: Hashable {
 
 private struct PropertySignature: Hashable {
     var name: String
-    var type: String
+    var type: SwiftType
     var isOptional: Bool
     var key: String
     var explode: Bool
@@ -103,13 +95,13 @@ private struct PropertySignature: Hashable {
 }
 
 private extension CodeGen {
-    func collectShapeRecords(entityJobs: [EntityFileJob], pathJobs: [PathFileJob]) -> [ShapeRecord] {
+    func collectShapeRecords(entities: [SwiftDecl], pathJobs: [PathFileJob]) -> [ShapeRecord] {
         var records: [ShapeRecord] = []
 
-        for job in entityJobs {
+        for entity in entities {
             collectShapeRecords(
-                from: job.declaration,
-                qualifiedName: job.name.rawValue,
+                from: entity,
+                qualifiedName: entity.name.rawValue,
                 isTopLevel: true,
                 into: &records
             )
@@ -172,7 +164,7 @@ private extension CodeGen {
             collectShapeRecords(
                 from: nested,
                 qualifiedName: "\(qualifiedName).\(nested.name.rawValue)",
-                isTopLevel: false,
+                isTopLevel: isTopLevel,
                 into: &records
             )
         }
@@ -199,7 +191,7 @@ private extension CodeGen {
             properties: entity.properties.map { property in
                 PropertySignature(
                     name: property.name.rawValue,
-                    type: typeSignature(for: property.type),
+                    type: property.type,
                     isOptional: property.isOptional,
                     key: property.key,
                     explode: property.explode,
@@ -209,19 +201,6 @@ private extension CodeGen {
                 )
             }
         )
-    }
-
-    func typeSignature(for type: SwiftType) -> String {
-        switch type {
-        case let .builtin(name):
-            "builtin:\(name.rawValue)"
-        case let .userDefined(name):
-            "user:\(name.rawValue)"
-        case let .array(element):
-            "array:\(typeSignature(for: element))"
-        case let .dictionary(key, value):
-            "dictionary:\(typeSignature(for: key)):\(typeSignature(for: value))"
-        }
     }
 
     func matchedRecords(
@@ -286,9 +265,6 @@ private extension CodeGen {
                 localReplacements: localReplacements
             )
         }
-        let allReplacements = topLevelReplacements.merging(localReplacements) { _, local in local }
-        let requestExpression = rewriteTypeConstructors(operation.requestExpression, replacements: allReplacements)
-
         return PathOp(
             name: operation.name,
             isStatic: operation.isStatic,
@@ -300,6 +276,7 @@ private extension CodeGen {
                 topLevelReplacements: topLevelReplacements,
                 localReplacements: localReplacements
             ),
+            isResponseOptional: operation.isResponseOptional,
             parameters: operation.parameters.map { parameter in
                 FuncParam(
                     label: parameter.label,
@@ -313,7 +290,7 @@ private extension CodeGen {
                     isOptional: parameter.isOptional
                 )
             },
-            requestExpression: requestExpression,
+            requestExpression: operation.requestExpression,
             nested: nested
         )
     }
@@ -422,23 +399,20 @@ private extension CodeGen {
             .builtin(name)
         case let .userDefined(name):
             .userDefined(localReplacements[name] ?? topLevelReplacements[name] ?? name)
+        case let .alias(name, underlying):
+            .alias(name, rewriteSwiftType(underlying, topLevelReplacements: topLevelReplacements, localReplacements: localReplacements))
         case let .array(element):
             .array(rewriteSwiftType(
                 element,
                 topLevelReplacements: topLevelReplacements,
                 localReplacements: localReplacements
             ))
-        case let .dictionary(key, value):
+        case let .dictionary(key, value, nullableValues):
             .dictionary(
                 key: rewriteSwiftType(key, topLevelReplacements: topLevelReplacements, localReplacements: localReplacements),
-                value: rewriteSwiftType(value, topLevelReplacements: topLevelReplacements, localReplacements: localReplacements)
+                value: rewriteSwiftType(value, topLevelReplacements: topLevelReplacements, localReplacements: localReplacements),
+                nullableValues: nullableValues
             )
-        }
-    }
-
-    func rewriteTypeConstructors(_ expression: String, replacements: [TypeName: TypeName]) -> String {
-        replacements.reduce(expression) { output, item in
-            output.replacingOccurrences(of: "\(item.key.rawValue)(", with: "\(item.value.rawValue)(")
         }
     }
 }

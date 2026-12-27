@@ -13,13 +13,6 @@ extension CodeGen {
     }
 
     func renderEntity(_ declaration: EntityDecl) throws -> String {
-        state.usage.usesStringCodingKey = state.usage.usesStringCodingKey || (
-            plan.config.entities.codingStrategy == .stringCodingKey &&
-                !declaration.isForm &&
-                declaration.kind != .oneOf &&
-                !declaration.properties.isEmpty
-        )
-
         let resolvedType = resolveType(for: declaration)
         let isReadOnly = !plan.config.entities.mutableProperties.contains(resolvedType == "struct" ? .structs : .classes)
         var body: [String] = []
@@ -134,9 +127,9 @@ extension CodeGen {
 
     func renderDecode(properties: [Property]) -> String {
         let statements = properties.map { property in
-            let method = property.isOptional ? "decodeIfPresent" : "decode"
+            let expression = property.type.decode(from: "values", forKey: codingKey(for: property), ifPresent: property.isOptional)
             let defaultValue = (property.isOptional && property.defaultValue != nil) ? " ?? \(property.defaultValue!)" : ""
-            return "self.\(property.name.accessor) = try values.\(method)(\(property.type).self, forKey: \(codingKey(for: property)))\(defaultValue)"
+            return "self.\(property.name.accessor) = try \(expression)\(defaultValue)"
         }.joined(separator: "\n")
         return """
         \(access)init(from decoder: Decoder) throws {
@@ -179,7 +172,7 @@ extension CodeGen {
     }
 
     func renderAnyOfDecode(properties: [Property]) -> String {
-        let statements = properties.map { "self.\($0.name.accessor) = try? container.decode(\($0.type).self)" }.joined(separator: "\n")
+        let statements = properties.map { "self.\($0.name.accessor) = try? \($0.type.decode(from: "container"))" }.joined(separator: "\n")
         return """
         \(access)init(from decoder: Decoder) throws {
             let container = try decoder.singleValueContainer()
@@ -201,7 +194,7 @@ extension CodeGen {
     func renderOneOfDecode(properties: [Property]) -> String {
         var statements = ""
         for property in properties {
-            statements += "if let value = try? container.decode(\(property.type).self) {\n    self = .\(property.name.rawValue)(value)\n} else "
+            statements += "if let value = try? \(property.type.decode(from: "container")) {\n    self = .\(property.name.rawValue)(value)\n} else "
         }
         let list = properties.map(\.type.name.rawValue).joined(separator: ", ")
         statements += """
@@ -225,7 +218,7 @@ extension CodeGen {
         let propertiesByType = Dictionary(grouping: properties, by: \.type)
         let cases = discriminator.mapping.sorted { $0.key < $1.key }.compactMap { key, type -> String? in
             guard let caseName = discriminator.cases[key] ?? propertiesByType[type]?.first?.name else { return nil }
-            return "case \"\(key)\": self = try .\(caseName.rawValue)(container.decode(\(type).self))"
+            return "case \"\(key)\": self = try .\(caseName.rawValue)(\(type.decode(from: "container")))"
         }.joined(separator: "\n")
         let expected = discriminator.mapping.keys.sorted()
         return """
@@ -292,8 +285,8 @@ extension CodeGen {
     }
 
     func queryEncode(_ property: Property) -> String {
-        var parameters = [property.name.rawValue, "forKey: \"\(property.key)\""]
-        if !property.explode {
+        var parameters = [property.name.rawValue, "forKey: \(property.key.swiftStringLiteral)"]
+        if !property.explode, property.style != .deepObject {
             parameters.append("explode: false")
         }
         switch property.style {
@@ -312,7 +305,7 @@ extension CodeGen {
     func keyValuePairs(_ properties: [Property]) -> String {
         let pairs = properties.map { property in
             let value = property.type.isString ? property.name.rawValue : "String(\(property.name.rawValue))"
-            return "(\"\(property.key)\", \(value))"
+            return "(\(property.key.swiftStringLiteral), \(value))"
         }
         return "[\(pairs.joined(separator: ", "))]"
     }
@@ -338,6 +331,39 @@ extension CodeGen {
             return "class"
         case .finalClass:
             return "final class"
+        }
+    }
+}
+
+private extension SwiftType {
+    func decode(from container: String, forKey key: String? = nil, ifPresent: Bool = false) -> String {
+        let (type, transform) = decoding
+        let method = ifPresent ? "decodeIfPresent" : "decode"
+        let keyArgument = key.map { ", forKey: \($0)" } ?? ""
+        let chain = ifPresent && !transform.isEmpty ? "?" : ""
+        return "\(container).\(method)(\(type).self\(keyArgument))\(chain)\(transform)"
+    }
+
+    // Decode nulls only at schema-declared dictionary levels, then omit them from the public map.
+    var decoding: (type: String, transform: String) {
+        switch self {
+        case let .alias(name, underlying):
+            let wire = underlying.decoding
+            return wire.transform.isEmpty ? (name.rawValue, "") : wire
+        case let .dictionary(key, value, nullableValues):
+            let element = value.decoding
+            let type = "[\(key): \(element.type)\(nullableValues ? "?" : "")]"
+            guard !element.transform.isEmpty else {
+                return (type, nullableValues ? ".compactMapValues(\\.self)" : "")
+            }
+            let method = nullableValues ? "compactMapValues" : "mapValues"
+            let chain = nullableValues ? "?" : ""
+            return (type, ".\(method)({ $0\(chain)\(element.transform) })")
+        case let .array(element):
+            let item = element.decoding
+            return ("[\(item.type)]", item.transform.isEmpty ? "" : ".map({ $0\(item.transform) })")
+        default:
+            return (description, "")
         }
     }
 }

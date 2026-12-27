@@ -66,7 +66,23 @@ if [[ ! -d "$OUTPUT_ROOT/$ARTIFACT_NAME.artifactbundle/$VARIANT/bin/$BUNDLE_NAME
   exit 1
 fi
 
-"$OUTPUT_ROOT/$ARTIFACT_NAME.artifactbundle/$VARIANT/bin/openapi-generator" --help >/dev/null
+# Exercise the bundled templates and configuration before packaging the executable.
+check_dir="$(mktemp -d)"
+trap 'rm -rf "$check_dir"' EXIT
+cat > "$check_dir/config.yaml" <<'YAML'
+extensions:
+  infoExtension: APIClient
+  queryDateFormatter: APIDates
+YAML
+"$OUTPUT_ROOT/$ARTIFACT_NAME.artifactbundle/$VARIANT/bin/openapi-generator" \
+  "$PACKAGE_ROOT/Tests/Specs/petstore.yaml" --config "$check_dir/config.yaml" --output "$check_dir"
+
+if [[ ! -s "$check_dir/Extensions/OpenAPIPercentEncoding.swift" ]] ||
+   ! grep -Fq 'extension APIClient {' "$check_dir/Extensions/Info.swift" ||
+   ! grep -Fq 'APIDates.string(from: value)' "$check_dir/Extensions/URLQueryEncoder.swift"; then
+  echo "error: bundled generator failed to generate the configured helpers" >&2
+  exit 1
+fi
 
 (
   cd "$OUTPUT_ROOT"

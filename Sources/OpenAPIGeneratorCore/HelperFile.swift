@@ -1,92 +1,45 @@
 import Foundation
 import OpenAPIKit30
-import SwiftParser
 
 public struct HelperFile: Sendable {
-    private static let pathsDeclarationPlaceholder = "public enum Paths {}"
-
-    private let emit: Extensions.Emit?
-    private let relativePath: @Sendable (GenerationPlan) -> String
-    private let replacements: @Sendable (GenerationPlan) -> [String: String]
-    private let source: @Sendable (GenerationPlan) throws -> String
-    private let shouldEmit: @Sendable (GenerationPlan, GenerationUsage) -> Bool
-
-    private init(
-        _ emit: Extensions.Emit,
-        templateName: String,
-        relativePath: @escaping @Sendable (GenerationPlan) -> String,
-        replacements: @escaping @Sendable (GenerationPlan) -> [String: String] = { _ in [:] },
-        shouldEmit: @escaping @Sendable (GenerationPlan, GenerationUsage) -> Bool
-    ) {
-        self.emit = emit
-        self.relativePath = relativePath
-        self.replacements = replacements
-        self.source = { (_: GenerationPlan) throws -> String in
-            try Self.template(named: templateName)
-        }
-        self.shouldEmit = shouldEmit
-    }
-
-    private init(
-        templateName: String,
-        relativePath: @escaping @Sendable (GenerationPlan) -> String,
-        shouldEmit: @escaping @Sendable (GenerationPlan, GenerationUsage) -> Bool
-    ) {
-        self.emit = nil
-        self.relativePath = relativePath
-        self.replacements = { _ in [:] }
-        self.source = { (_: GenerationPlan) throws -> String in
-            try Self.template(named: templateName)
-        }
-        self.shouldEmit = shouldEmit
-    }
-
-    private init(
-        _ emit: Extensions.Emit,
-        relativePath: @escaping @Sendable (GenerationPlan) -> String,
-        source: @escaping @Sendable (GenerationPlan) throws -> String,
-        shouldEmit: @escaping @Sendable (GenerationPlan, GenerationUsage) -> Bool
-    ) {
-        self.emit = emit
-        self.relativePath = relativePath
-        self.replacements = { _ in [:] }
-        self.source = source
-        self.shouldEmit = shouldEmit
-    }
-
     public static func files(for plan: GenerationPlan, usage: GenerationUsage = .init()) throws -> [GeneratedFile] {
-        // Helper templates are copied only when config or generated source usage requires them.
-        try all.compactMap { helper in
-            guard helper.isEnabled(for: plan), helper.shouldEmit(plan, usage) else { return nil }
-            return try helper.file(for: plan)
+        let config = plan.config
+        let enabled = config.extensions.emit
+        var files: [GeneratedFile] = []
+
+        func append(_ name: String, contents: String? = nil) throws {
+            let source = try contents ?? template(named: name)
+            let body = [config.fileHeader.trimmedForSource, source.trimmedForSource].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            files.append(GeneratedFile(relativePath: "Extensions/\(name).swift", contents: body + "\n"))
         }
-    }
 
-    private func isEnabled(for plan: GenerationPlan) -> Bool {
-        guard let emit else { return true }
-        return plan.config.extensions.emit.contains(emit)
-    }
-
-    private func file(for plan: GenerationPlan) throws -> GeneratedFile {
-        try GeneratedFile(
-            relativePath: relativePath(plan),
-            contents: render(for: plan)
-        )
-    }
-
-    private func render(for plan: GenerationPlan) throws -> String {
-        var contents = try source(plan)
-        for (token, value) in replacements(plan) {
-            contents = contents.replacingOccurrences(of: token, with: value)
+        if enabled.contains(.anyJSON) {
+            try append("AnyJSON")
         }
-        contents = Self.addFileHeader(plan.config.fileHeader, to: contents)
-        return contents.hasSuffix("\n") ? contents : contents + "\n"
-    }
-
-    private static func addFileHeader(_ header: String, to contents: String) -> String {
-        let trimmedHeader = header.trimmedForSource
-        guard !trimmedHeader.isEmpty else { return contents.trimmedForSource }
-        return [trimmedHeader, contents.trimmedForSource].joined(separator: "\n\n")
+        if enabled.contains(.stringCodingKey), config.entities.codingStrategy == .stringCodingKey {
+            try append("StringCodingKey")
+        }
+        if enabled.contains(.pathsNamespace) {
+            try append(config.paths.namespace, contents: "\(config.access.rawValue) enum \(config.paths.namespace) {}")
+        }
+        if usage.usesPathSegments {
+            try append("OpenAPIPercentEncoding")
+        }
+        if enabled.contains(.indirect) {
+            try append("Indirect")
+        }
+        if enabled.contains(.info) {
+            try append(config.extensions.infoName, contents: infoSource(for: plan))
+        }
+        if usage.usesQueryEncoder {
+            let dateString = config.extensions.queryDateFormatter.map { "\($0).string(from: value)" }
+                ?? "Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(value)"
+            try append(
+                "URLQueryEncoder",
+                contents: template(named: "URLQueryEncoder").replacingOccurrences(of: "<#ISO8601DateString#>", with: dateString)
+            )
+        }
+        return files
     }
 
     private static func template(named name: String) throws -> String {
@@ -102,69 +55,11 @@ public struct HelperFile: Sendable {
 }
 
 private extension HelperFile {
-    static let all: [HelperFile] = [
-        .anyJSON,
-        .stringCodingKey,
-        .pathsNamespace,
-        .indirect,
-        .info,
-        .urlQueryEncoder,
-    ]
-
-    static let anyJSON = HelperFile(
-        .anyJSON,
-        templateName: "AnyJSON",
-        relativePath: { _ in "Extensions/AnyJSON.swift" },
-        shouldEmit: { plan, usage in usage.usesAnyJSON || plan.config.extensions.emit.contains(.anyJSON) }
-    )
-
-    static let stringCodingKey = HelperFile(
-        .stringCodingKey,
-        templateName: "StringCodingKey",
-        relativePath: { _ in "Extensions/StringCodingKey.swift" },
-        shouldEmit: { plan, usage in
-            plan.config.entities.codingStrategy == .stringCodingKey &&
-                (usage.usesStringCodingKey || plan.config.extensions.emit.contains(.stringCodingKey))
-        }
-    )
-
-    static let pathsNamespace = HelperFile(
-        .pathsNamespace,
-        templateName: "Paths",
-        relativePath: { plan in "Extensions/\(plan.config.paths.namespace).swift" },
-        replacements: { plan in
-            [
-                pathsDeclarationPlaceholder: "\(plan.config.access.rawValue) enum \(plan.config.paths.namespace) {}",
-            ]
-        },
-        shouldEmit: { _, _ in true }
-    )
-
-    static let indirect = HelperFile(
-        .indirect,
-        templateName: "Indirect",
-        relativePath: { _ in "Extensions/Indirect.swift" },
-        shouldEmit: { plan, usage in usage.usesIndirect || plan.config.extensions.emit.contains(.indirect) }
-    )
-
-    static let info = HelperFile(
-        .info,
-        relativePath: { plan in "Extensions/\(plan.config.extensions.infoName).swift" },
-        source: { plan in try Self.infoSource(for: plan) },
-        shouldEmit: { _, _ in true }
-    )
-
-    static let urlQueryEncoder = HelperFile(
-        templateName: "URLQueryEncoder",
-        relativePath: { _ in "Extensions/URLQueryEncoder.swift" },
-        shouldEmit: { _, usage in usage.usesQueryEncoder }
-    )
-}
-
-private extension HelperFile {
     static func infoSource(for plan: GenerationPlan) throws -> String {
         let info = plan.document.info
-        let typeName = plan.config.extensions.infoName
+        let target = plan.config.extensions.infoExtension
+        let typeName = target ?? plan.config.extensions.infoName
+        let declaration = target.map { "extension \($0)" } ?? "public struct \(typeName): Sendable"
 
         var properties = [
             computedProperty(name: "title", type: "String", expression: info.title.swiftStringLiteral),
@@ -204,7 +99,7 @@ private extension HelperFile {
         return """
         import Foundation
 
-        public struct \(typeName): Sendable {
+        \(declaration) {
         \(properties.joined(separator: "\n").indented(count: 1))
 
         \(nestedTypes.joined(separator: "\n\n").indented(count: 1))

@@ -38,9 +38,7 @@ public struct GeneratedSourceBundle {
 }
 
 public struct GenerationUsage: Sendable {
-    public var usesAnyJSON = false
-    public var usesStringCodingKey = false
-    public var usesIndirect = false
+    public var usesPathSegments = false
     public var usesQueryEncoder = false
 
     public init() {}

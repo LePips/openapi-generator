@@ -7,7 +7,7 @@ import Get
 
 extension APIRoutes.Pets {
     public func petID(_ petID: String) -> WithPetID {
-        WithPetID(path: "\(path)/\(petID)")
+        WithPetID(path: self.path + "/\(segment: petID)")
     }
 
     public struct WithPetID {
@@ -16,7 +16,7 @@ extension APIRoutes.Pets {
 
         /// Info for a specific pet
         public var get: Request<Pet> {
-            Request(path: path, method: "GET", id: "showPetById")
+            Request(path: self.path, method: "GET", id: "showPetById")
         }
     }
 }

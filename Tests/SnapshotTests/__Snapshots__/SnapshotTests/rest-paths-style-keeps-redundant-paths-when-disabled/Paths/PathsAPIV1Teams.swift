@@ -7,7 +7,7 @@ import Get
 
 extension Paths.API.V1 {
     public var teams: Teams {
-        Teams(path: "\(path)/teams")
+        Teams(path: self.path + "/teams")
     }
 
     public struct Teams {
@@ -15,7 +15,7 @@ extension Paths.API.V1 {
         public let path: String
 
         public var get: Request<Void> {
-            Request(path: path, method: "GET", id: "listTeams")
+            Request(path: self.path, method: "GET", id: "listTeams")
         }
     }
 }

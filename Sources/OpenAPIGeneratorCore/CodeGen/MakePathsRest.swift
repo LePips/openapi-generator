@@ -36,9 +36,7 @@ extension CodeGen {
                     operation: operation,
                     operationID: operationID,
                     baseName: TypeName(method.capitalizingFirstLetter()),
-                    memberName: names.property(method),
-                    isStatic: false,
-                    usesStoredPath: true
+                    memberName: names.property(method)
                 )
             }
             return .rest(RestPathFileJob(job: job, operations: operations))
@@ -103,6 +101,7 @@ extension CodeGen {
 
         for index in firstComponents.indices {
             let component = firstComponents[index]
+            guard !component.contains("{") else { return commonIndices }
             for path in paths {
                 let components = pathComponents(path)
                 guard components.indices.contains(index), components[index] == component else {
@@ -111,8 +110,7 @@ extension CodeGen {
                 if components.indices.contains(index + 1), components[index + 1].contains("{") {
                     return commonIndices
                 }
-                if documentContainsPath(rawPath(from: Array(components[...index]))),
-                   let item = plan.document.paths[OpenAPI.Path(rawValue: rawPath(from: Array(components[...index])))],
+                if let item = plan.document.paths[OpenAPI.Path(rawValue: rawPath(from: Array(components[...index])))],
                    let resolved = try? item.unwrapped(in: plan.document),
                    !resolved.allOperations.isEmpty
                 {
@@ -133,23 +131,25 @@ extension CodeGen {
     }
 
     func renderRestPathAccessor(_ job: RestPathJob) throws -> String {
-        guard let parameterName = pathParameterName(from: job.component) else {
-            let expression = restPathExpression(for: job)
-            let ownership = job.isTopLevel ? "static " : ""
-            return """
-            \(access)\(ownership)var \(job.accessorName.rawValue): \(job.type.rawValue) {
-            \("\(job.type.rawValue)(path: \(expression))".indented)
-            }
-            """
+        let available = try pathParameters(item: job.item, operation: job.item.allOperations.first?.1)
+        let parameters = pathParameterNames(in: job.component).map { key in
+            available[key] ?? PathParam(key: key, name: names.property(key), type: TypeName("String"))
         }
-
-        let parameter = try pathParameter(item: job.item, name: parameterName)
-        let expression = restPathExpression(for: job, parameter: parameter)
+        let suffix = try pathExpression(job.isTopLevel ? job.path.rawValue : "/" + job.component, parameters: parameters)
+        let expression = job.isTopLevel ? suffix : "self.path + \(suffix)"
         let ownership = job.isTopLevel ? "static " : ""
+        let declaration: String
+        if parameters.isEmpty {
+            declaration = "var \(job.accessorName): \(job.type)"
+        } else {
+            let arguments = parameters.enumerated().map { index, parameter in
+                "\(index == 0 ? "_ " : "")\(parameter.name): \(parameter.type)"
+            }.joined(separator: ", ")
+            declaration = "func \(job.accessorName)(\(arguments)) -> \(job.type)"
+        }
         return """
-        \(access)\(ownership)func \(job.accessorName.rawValue)(_ \(parameter.name.rawValue): \(parameter.type.rawValue)) -> \(job.type
-            .rawValue) {
-        \("\(job.type.rawValue)(path: \(expression))".indented)
+        \(access)\(ownership)\(declaration) {
+        \("\(job.type)(path: \(expression))".indented)
         }
         """
     }
@@ -171,37 +171,11 @@ extension CodeGen {
         """
     }
 
-    func restPathExpression(for job: RestPathJob) -> String {
-        if job.isTopLevel {
-            return job.path.rawValue.swiftStringLiteral
-        }
-        let suffix = job.component.replacingOccurrences(of: "{", with: "\\(").replacingOccurrences(of: "}", with: ")")
-        return "\"\\(path)/\(suffix)\""
-    }
-
-    func restPathExpression(for job: RestPathJob, parameter: PathParam) -> String {
-        if job.isTopLevel {
-            let path = job.path.rawValue.replacingOccurrences(
-                of: "{\(parameter.key)}",
-                with: "\\(\(parameter.name.rawValue))"
-            )
-            return "\"\(path)\""
-        }
-        let suffix = job.component.replacingOccurrences(
-            of: "{\(parameter.key)}",
-            with: "\\(\(parameter.name.rawValue))"
-        )
-        return "\"\\(path)/\(suffix)\""
-    }
-
     func restPathTypeName(for component: String) -> TypeName {
         if component.isEmpty {
             return TypeName("Root")
         }
-        if let parameter = pathParameterName(from: component) {
-            if parameter.count == component.count - 2 {
-                return names.type("with \(parameter)")
-            }
+        if let parameter = pathParameterNames(in: component).first {
             return names.type("with \(component.replacingOccurrences(of: "{\(parameter)}", with: parameter))")
         }
         return names.type(component)
@@ -211,39 +185,11 @@ extension CodeGen {
         if component.isEmpty {
             return PropertyName("root")
         }
-        if let parameter = pathParameterName(from: component) {
-            return names.property(parameter)
-        }
-        return names.property(component)
+        return names.property(pathParameterNames(in: component).first ?? component)
     }
 
-    func pathParameter(item: OpenAPI.PathItem, name: String) throws -> PathParam {
-        let parameters = item.parameters.isEmpty ? (item.allOperations.first?.1.parameters ?? []) : item.parameters
-        let parameter = try parameters
-            .compactMap { try $0.unwrapped(in: plan.document) }
-            .first { $0.context.inPath && $0.name == name }
-        let type: TypeName
-        if let parameter {
-            let schema = try parameter.unwrapped(in: plan.document).schema.unwrapped(in: plan.document)
-            type = if case .integer = schema.value {
-                TypeName("Int")
-            } else {
-                TypeName("String")
-            }
-        } else {
-            type = TypeName("String")
-        }
-        return PathParam(key: name, name: names.property(name), type: type)
-    }
-
-    func pathParameterName(from component: String) -> String? {
-        guard let from = component.firstIndex(of: "{"),
-              let to = component.firstIndex(of: "}"),
-              from < to
-        else {
-            return nil
-        }
-        return String(component[component.index(after: from) ..< to])
+    func pathParameterNames(in component: String) -> [String] {
+        component.matches(of: /\{([^{}]+)\}/).map { String($0.1) }.removingDuplicates(by: \.self)
     }
 
     func pathComponents(_ path: OpenAPI.Path) -> [String] {

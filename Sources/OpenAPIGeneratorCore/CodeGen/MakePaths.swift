@@ -55,23 +55,18 @@ extension CodeGen {
         operation: OpenAPI.Operation,
         operationID: String,
         baseName: TypeName,
-        memberName: PropertyName,
-        isStatic: Bool,
-        usesStoredPath: Bool
+        memberName: PropertyName
     ) throws -> PathOp {
-        let context = MakeContext()
+        let isStatic = plan.config.paths.style == .operations
         var parameters: [FuncParam] = []
         var call: [String] = []
         var nested: [SwiftDecl] = []
 
-        if usesStoredPath {
-            call.append("path: path")
-        } else {
-            var interpolatedPath = path.rawValue
-            for parameter in try pathParameters(item: item, operation: operation) {
-                if let range = interpolatedPath.range(of: "{\(parameter.key)}") {
-                    interpolatedPath.replaceSubrange(range, with: "\\(\(parameter.name.rawValue))")
-                }
+        if isStatic {
+            let route = try pathParameters(item: item, operation: operation).values
+            let expression = try pathExpression(path.rawValue, parameters: route)
+            call.append("path: \(expression)")
+            for parameter in route {
                 parameters.append(.init(
                     label: parameter.name.rawValue,
                     externalName: parameter.name.rawValue,
@@ -79,21 +74,22 @@ extension CodeGen {
                     defaultValue: nil
                 ))
             }
-            if interpolatedPath.contains("{") {
-                throw GeneratorError("One or more path parameters for \(operationID) is missing")
-            }
-            call.append("path: \"\(interpolatedPath)\"")
+        } else {
+            call.append("path: self.path")
         }
         call.append("method: \"\(method.uppercased())\"")
 
-        let response = try responseType(operation: operation, nestedTypeName: baseName.appending("Response"), context: context)
+        let response = try responseType(operation: operation, nestedTypeName: baseName.appending("Response"))
         if let nestedResponse = response.nested {
             nested.append(nestedResponse)
         }
 
-        let query = try operation.parameters.compactMap { try queryParameter($0, context: context) }.removingDuplicates(by: \.name)
-        if query.isEmpty {
-        } else if let limit = plan.config.paths.inlineQueryParameterLimit, query.count <= limit, query.allSatisfy({ $0.nested == nil }) {
+        let query = try resolvedParameters(in: .query, item: item, operation: operation).values
+            .compactMap(queryParameter).removingDuplicates(by: \.name)
+        let pathLabels = Set(parameters.map(\.label))
+        if let limit = plan.config.paths.inlineQueryParameterLimit, !query.isEmpty, query.count <= limit,
+           query.allSatisfy({ $0.nested == nil && !pathLabels.contains($0.name.rawValue) })
+        {
             for item in query {
                 parameters.append(.init(
                     label: item.name.rawValue,
@@ -116,7 +112,7 @@ extension CodeGen {
                     contents: renderInlineQueryFunction(name: functionName, properties: query, isStatic: isStatic)
                 ))
             }
-        } else {
+        } else if !query.isEmpty {
             state.usage.usesQueryEncoder = true
             let type = baseName.appending("Parameters")
             let allOptional = query.allSatisfy(\.isOptional)
@@ -136,15 +132,14 @@ extension CodeGen {
         }
 
         if let requestBody = operation.requestBody, method != "get" {
-            let body = try requestBodyType(requestBody, nestedTypeName: baseName.appending("Request"), context: context)
+            let body = try requestBodyType(requestBody, nestedTypeName: baseName.appending("Request"))
             if !body.type.isVoid {
-                if plan.config.paths.inlineSimpleRequests,
+                if plan.config.paths.inlineSimpleRequests, !body.isOptional,
                    let entity = body.nested as? EntityDecl,
-                   entity.properties.count == 1,
-                   !entity.isForm,
-                   !parameters.contains(where: { $0.label == entity.properties[0].name.rawValue })
+                   body.type == .userDefined(entity.name), entity.kind == .object,
+                   entity.properties.count == 1, let property = entity.properties.first,
+                   property.nested == nil, !parameters.contains(where: { $0.label == property.name.rawValue })
                 {
-                    let property = entity.properties[0]
                     parameters.append(.init(
                         label: property.name.rawValue,
                         externalName: property.name.rawValue,
@@ -152,12 +147,7 @@ extension CodeGen {
                         defaultValue: property.isOptional ? "nil" : nil,
                         isOptional: property.isOptional
                     ))
-                    if property.nested == nil {
-                        call.append("body: [\"\(property.key)\": \(property.name.rawValue)]")
-                    } else {
-                        call.append("body: \(entity.name.rawValue)(\(property.name.rawValue): \(property.name.rawValue))")
-                        nested.append(entity)
-                    }
+                    call.append("body: [\(property.key.swiftStringLiteral): \(property.name.rawValue)]")
                 } else {
                     parameters.append(.init(
                         label: "body",
@@ -171,11 +161,15 @@ extension CodeGen {
                         nested.append(bodyNested)
                     }
                 }
+                if let contentType = body.mediaType?.requestContentType(for: body.type) {
+                    let headers = "[\"Content-Type\": \(contentType.swiftStringLiteral)]"
+                    call.append("headers: \(body.isOptional ? "body == nil ? nil : " : "")\(headers)")
+                }
             }
         }
 
         if !operationID.isEmpty {
-            call.append("id: \"\(operationID)\"")
+            call.append("id: \(operationID.swiftStringLiteral)")
         }
         return PathOp(
             name: memberName,
@@ -184,41 +178,61 @@ extension CodeGen {
             description: operation.description,
             isDeprecated: operation.deprecated,
             responseType: response.type,
+            isResponseOptional: response.isOptional,
             parameters: parameters,
             requestExpression: "Request(\(call.joined(separator: ", ")))",
             nested: nested.removingDuplicates(by: \.name)
         )
     }
 
-    func pathParameters(item: OpenAPI.PathItem, operation: OpenAPI.Operation) throws -> [PathParam] {
-        try (item.parameters + operation.parameters)
-            .compactMap { try $0.unwrapped(in: plan.document) }
-            .filter(\.context.inPath)
-            .map { parameter in
-                let schema = try parameter.unwrapped(in: plan.document).schema.unwrapped(in: plan.document)
-                let type = if case .integer = schema.value {
-                    TypeName("Int")
-                } else {
-                    TypeName("String")
-                }
-                return PathParam(key: parameter.name, name: names.property(parameter.name), type: type)
-            }
+    func pathExpression(_ template: String, parameters: [PathParam]) throws -> String {
+        var literal = template.debugDescription
+        for parameter in parameters {
+            literal = literal.replacingOccurrences(of: "{\(parameter.key)}", with: "\\(segment: \(parameter.name))")
+        }
+        guard !literal.contains("{") else { throw GeneratorError("Missing path parameter in \(template)") }
+        if !parameters.isEmpty {
+            state.usage.usesPathSegments = true
+        }
+        return literal
     }
 
-    func queryParameter(
-        _ input: Either<JSONReference<OpenAPI.Parameter>, OpenAPI.Parameter>,
-        context: MakeContext
-    ) throws -> Property? {
-        let parameter = try input.unwrapped(in: plan.document)
-        guard parameter.context.inQuery else { return nil }
-        let schemaContext = try parameter.unwrapped(in: plan.document)
+    // An operation can replace a path item's parameter with the same name and location.
+    private func resolvedParameters(
+        in location: OpenAPI.Parameter.Context.Location,
+        item: OpenAPI.PathItem,
+        operation: OpenAPI.Operation?
+    ) throws -> OrderedDictionary<String, OpenAPI.Parameter> {
+        var parameters: OrderedDictionary<String, OpenAPI.Parameter> = [:]
+        for input in item.parameters + (operation?.parameters ?? []) {
+            let parameter = try plan.document.components.lookup(input)
+            if parameter.location == location {
+                parameters[parameter.name] = parameter
+            }
+        }
+        return parameters
+    }
+
+    func pathParameters(item: OpenAPI.PathItem, operation: OpenAPI.Operation?) throws -> OrderedDictionary<String, PathParam> {
+        try resolvedParameters(in: .path, item: item, operation: operation).mapValues { parameter in
+            let schema = try parameter.schemaContext().schema.unwrapped(in: plan.document)
+            let type = if case let .integer(info, _) = schema.value {
+                plan.config.dataTypes.integer[info.format.rawValue] ?? "Int"
+            } else {
+                "String"
+            }
+            return PathParam(key: parameter.name, name: names.property(parameter.name), type: TypeName(type))
+        }
+    }
+
+    func queryParameter(_ parameter: OpenAPI.Parameter) throws -> Property? {
+        let schemaContext = try parameter.schemaContext()
         let schema = try schemaContext.schema.unwrapped(in: plan.document)
-        var context = context
-        context.isFormEncoding = true
-        let type = try queryType(parameterName: parameter.name, schema: schema, context: context)
+        let type = try queryType(parameterName: parameter.name, schema: schema)
         guard !type.type.isVoid else { return nil }
         let generatedParameterName = names.property(parameter.name).rawValue
-        let renamedParameterName = plan.config.rename.parameters[generatedParameterName] ?? parameter.name
+        let renames = plan.config.rename.parameters
+        let renamedParameterName = renames[generatedParameterName] ?? renames[parameter.name] ?? parameter.name
         var propertyName = names.property(renamedParameterName)
         if type.type.isBool, plan.config.useSwiftyPropertyNames {
             propertyName = propertyName.asBoolean(acronyms: plan.config.acronyms)
@@ -235,11 +249,7 @@ extension CodeGen {
         )
     }
 
-    func queryType(
-        parameterName: String,
-        schema: JSONSchema,
-        context: MakeContext
-    ) throws -> (type: SwiftType, nested: SwiftDecl?) {
+    func queryType(parameterName: String, schema: JSONSchema) throws -> (type: SwiftType, nested: SwiftDecl?) {
         switch schema.value {
         case .boolean:
             return (.builtin("Bool"), nil)
@@ -255,22 +265,15 @@ extension CodeGen {
             return (stringType(for: info.format), nil)
         case let .array(_, details):
             guard let item = details.items else { throw GeneratorError("Missing array item type") }
-            let itemType = try queryType(parameterName: parameterName, schema: item, context: context)
+            let itemType = try queryType(parameterName: parameterName, schema: item)
             return (.array(itemType.type), itemType.nested)
         case let .reference(reference, _):
-            return try (referenceType(reference, context: context), nil)
+            return try (referenceType(reference, context: .init()), nil)
         case let .all(schemas, _) where schemas.count == 1:
-            if case let .reference(reference, _) = schemas[0].value {
-                return try (referenceType(reference, context: context), nil)
-            }
-            return try queryType(parameterName: parameterName, schema: schemas[0], context: context)
+            return try queryType(parameterName: parameterName, schema: schemas[0])
         case .object, .all, .one, .any:
-            let name = names.type(parameterName)
-            let declaration = try makeDeclaration(name: name, schema: schema, context: context)
-            if let alias = declaration as? TypealiasDecl {
-                return (alias.type, alias.nested)
-            }
-            return (.userDefined(name), declaration)
+            // The query encoder needs the object's original coding keys, including for deepObject.
+            return try typeIdentifier(for: schema, fallback: parameterName, context: .init())
         case .fragment:
             return (.builtin("String"), nil)
         case .not:
@@ -278,83 +281,73 @@ extension CodeGen {
         }
     }
 
-    func responseType(operation: OpenAPI.Operation, nestedTypeName: TypeName, context: MakeContext) throws -> BodyUse {
-        guard let response = operation.firstSuccessfulResponse else {
-            return BodyUse(type: .builtin("Void"), nested: nil, isOptional: false)
+    func responseType(operation: OpenAPI.Operation, nestedTypeName: TypeName) throws -> BodyUse {
+        let overrides = plan.config.paths.responseTypeOverrides
+        if let id = operation.operationId, let override = overrides[names.type(id).appending("Response").rawValue] {
+            return BodyUse(type: .userDefined(override))
         }
-        let resolved: OpenAPI.Response
-        switch response {
-        case let .a(reference):
-            guard let name = reference.name else { throw GeneratorError("Response reference name is missing") }
-            if let override = plan.config.paths.responseTypeOverrides[name] {
-                return BodyUse(type: .userDefined(TypeName(override)), nested: nil, isOptional: false)
+
+        let successes = operation.responses.keys.filter(\.isSuccess)
+        var body: BodyUse?
+        var hasEmptyResponse = false
+        for status in successes.isEmpty ? [.default] : successes {
+            guard let response = operation.responses[status] else { continue }
+            if status == 204 || status == 205 {
+                hasEmptyResponse = true
+                continue
             }
-            guard let key = OpenAPI.ComponentKey(rawValue: name), let value = plan.document.components.responses[key] else {
-                throw GeneratorError("Failed to find response \(name)")
+            if case let .a(reference) = response, let name = reference.name, let override = overrides[name] {
+                body = body ?? BodyUse(type: .userDefined(override))
+                continue
             }
-            resolved = value
-        case let .b(value):
-            resolved = value
+            let content = try plan.document.components.lookup(response).content
+            if content.isEmpty {
+                hasEmptyResponse = true
+            } else if body == nil {
+                body = try bodyType(content: content, nestedTypeName: nestedTypeName)
+            }
         }
-        return try bodyType(content: resolved.content, nestedTypeName: nestedTypeName, context: context)
+        guard var body else { return BodyUse(type: .builtin("Void")) }
+        // Get represents empty raw text and bytes directly. Optional<String> and Optional<Data> use JSON decoding.
+        let responseType = body.type.builtinName ?? body.type.description
+        body.isOptional = hasEmptyResponse && !["Void", "String", "Data"].contains(responseType)
+        return body
     }
 
     func requestBodyType(
         _ requestBody: Either<JSONReference<OpenAPI.Request>, OpenAPI.Request>,
-        nestedTypeName: TypeName,
-        context: MakeContext
+        nestedTypeName: TypeName
     ) throws -> BodyUse {
-        let request = try requestBody.unwrapped(in: plan.document)
-        var body = try bodyType(content: request.content, nestedTypeName: nestedTypeName, context: context)
-        body.isOptional = !(requestBody.requestValue?.required ?? true)
+        let request = try plan.document.components.lookup(requestBody)
+        var body = try bodyType(content: request.content, nestedTypeName: nestedTypeName)
+        body.isOptional = !request.required
         return body
     }
 
-    func bodyType(content: OpenAPI.Content.Map, nestedTypeName: TypeName, context: MakeContext) throws -> BodyUse {
-        if content.values.isEmpty {
-            return BodyUse(type: .builtin("Void"), nested: nil, isOptional: false)
-        }
-
-        let contentByTypeAndSubtype = contentByTypeAndSubtype(content)
-        for key in content.keys {
-            if let override = plan.config.paths.bodyTypeOverrides[key.rawValue] {
-                return BodyUse(type: .userDefined(TypeName(override)), nested: nil, isOptional: false)
+    func bodyType(content: OpenAPI.Content.Map, nestedTypeName: TypeName) throws -> BodyUse {
+        for mediaType in content.keys {
+            if let override = plan.config.paths.bodyTypeOverrides[mediaType.rawValue] {
+                return BodyUse(type: .userDefined(override), mediaType: mediaType)
             }
         }
 
-        if let content = firstContent(
-            in: contentByTypeAndSubtype,
-            matching: [
-                .json,
-                .jsonapi,
-                .other("application/scim+json"),
-                .other("application/json"),
-                .other("text/json"),
-                .other("application/*+json")
-            ]
-        ) {
-            switch content.schema {
-            case let .a(reference):
-                let type = try referenceType(reference, context: context)
-                return BodyUse(type: type, nested: nil, isOptional: false)
-            case let .b(schema):
-                switch schema.value {
-                case let .string(info, _):
-                    return BodyUse(type: stringType(for: info.format), nested: nil, isOptional: false)
-                case .integer, .boolean:
-                    return BodyUse(type: .builtin("Data"), nested: nil, isOptional: false)
-                default:
-                    var context = context
-                    let value = try typeIdentifier(for: schema, fallback: nestedTypeName.rawValue, context: &context)
-                    return BodyUse(type: value.type, nested: value.nested, isOptional: false)
+        // Honor the established preference order when an operation offers multiple representations.
+        func preferred(_ types: [OpenAPI.ContentType]) -> OpenAPI.ContentType? {
+            for type in types {
+                if let match = content.keys.first(where: { $0.typeAndSubtype.lowercased() == type.typeAndSubtype }) {
+                    return match
                 }
-            default:
-                return BodyUse(type: .builtin("String"), nested: nil, isOptional: false)
             }
+            return nil
         }
-        if firstContent(
-            in: contentByTypeAndSubtype,
-            matching: [
+
+        guard let mediaType = preferred([
+            .json,
+            .jsonapi,
+            .other("application/scim+json"),
+            .other("text/json")
+        ]) ?? content.keys.first(where: { $0.typeAndSubtype.lowercased().hasSuffix("+json") }) else {
+            if let text = preferred([
                 .css,
                 .csv,
                 .html,
@@ -364,29 +357,45 @@ extension CodeGen {
                 .yaml,
                 .anyText,
                 .other("text/xml"),
-                .other("plain/text"),
-                .other("text/plain")
-            ]
-        ) != nil {
-            return BodyUse(type: .builtin("String"), nested: nil, isOptional: false)
-        }
-        return BodyUse(type: .builtin("Data"), nested: nil, isOptional: false)
-    }
-
-    func contentByTypeAndSubtype(_ map: OpenAPI.Content.Map) -> [String: OpenAPI.Content] {
-        var output: [String: OpenAPI.Content] = [:]
-        for (key, value) in map where output[key.typeAndSubtype] == nil {
-            output[key.typeAndSubtype] = value
-        }
-        return output
-    }
-
-    func firstContent(in map: [String: OpenAPI.Content], matching keys: [OpenAPI.ContentType]) -> OpenAPI.Content? {
-        for key in keys {
-            if let content = map[key.typeAndSubtype] {
-                return content
+                .other("plain/text")
+            ]) {
+                return BodyUse(type: .builtin(text.isUTF8 ? "String" : "Data"), mediaType: text)
             }
+            guard let type = content.keys.first else { return BodyUse(type: .builtin("Void")) }
+            return BodyUse(type: .builtin("Data"), mediaType: type)
         }
-        return nil
+
+        guard let schema = content[mediaType]?.schema else {
+            return BodyUse(type: .builtin("String"), mediaType: mediaType)
+        }
+        switch schema {
+        case let .a(reference):
+            return try BodyUse(type: referenceType(reference, context: .init()), mediaType: mediaType)
+        case let .b(schema):
+            if case let .string(info, _) = schema.value {
+                return BodyUse(type: stringType(for: info.format), mediaType: mediaType)
+            }
+            let value = try typeIdentifier(for: schema, fallback: nestedTypeName.rawValue, context: .init())
+            return BodyUse(type: value.type, nested: value.nested, mediaType: mediaType)
+        }
+    }
+}
+
+private extension OpenAPI.ContentType {
+    var isUTF8: Bool {
+        // Get reads and writes String bodies as UTF-8. Keep the bytes for other declared encodings.
+        guard let charset = parameters.first(where: { $0.key.lowercased() == "charset" })?.value else { return true }
+        return ["utf-8", "utf8"].contains(charset.trimmingCharacters(in: CharacterSet(charactersIn: "\"")).lowercased())
+    }
+
+    func requestContentType(for type: SwiftType) -> String? {
+        guard self != .json, !typeAndSubtype.contains("*") else { return nil }
+
+        if typeAndSubtype.lowercased() == "text/plain", type.description == "String",
+           !parameters.keys.contains(where: { $0.lowercased() == "charset" })
+        {
+            return rawValue + "; charset=utf-8"
+        }
+        return rawValue
     }
 }

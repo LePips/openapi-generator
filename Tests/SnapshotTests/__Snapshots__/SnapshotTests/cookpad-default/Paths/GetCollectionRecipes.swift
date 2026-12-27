@@ -10,6 +10,6 @@ extension Paths {
     ///
     /// Returns an ordered array of Recipe models in the given Collection.
     public static func getCollectionRecipes(id: Int) -> Request<[Recipe]> {
-        Request(path: "/api/collections/\(id)/recipes/", method: "GET", id: "getCollectionRecipes")
+        Request(path: "/api/collections/\(segment: id)/recipes/", method: "GET", id: "getCollectionRecipes")
     }
 }

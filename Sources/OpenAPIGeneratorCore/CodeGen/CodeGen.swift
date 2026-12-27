@@ -13,29 +13,12 @@ public final class CodeGen {
     }
 
     public func generate() throws -> GeneratedSourceBundle {
-        var files: [GeneratedFile] = []
-        var entityJobs: [EntityFileJob] = []
-        var pathJobs: [PathFileJob] = []
-
-        if plan.config.generate.contains(.entities) {
-            entityJobs = try entityFileJobs()
-        }
-        if plan.config.generate.contains(.paths) {
-            pathJobs = try pathFileJobs()
-        }
-
-        try applySharedShapeDeduplication(entityJobs: &entityJobs, pathJobs: &pathJobs)
-
-        files += try renderEntityFiles(entityJobs)
-        files += try renderPathFiles(pathJobs)
+        var entities = try plan.config.generate.contains(.entities) ? makeEntities() : []
+        var pathJobs = try plan.config.generate.contains(.paths) ? pathFileJobs() : []
+        try applySharedShapeDeduplication(entities: &entities, pathJobs: &pathJobs)
+        let files = try renderEntityFiles(entities) + renderPathFiles(pathJobs)
         return GeneratedSourceBundle(files: files, usage: state.usage)
     }
-}
-
-struct EntityFileJob {
-    var name: TypeName
-    var declaration: SwiftDecl
-    var isShared = false
 }
 
 enum PathFileJob {
@@ -55,9 +38,6 @@ struct RestPathFileJob {
 
 struct BuildState {
     var usage = GenerationUsage()
-    var madeSchemas: [TypeName: EntityDecl] = [:]
-    var topLevelTypes = Set<TypeName>()
-    var componentTypeNames: [String: TypeName] = [:]
     var referenceTypes: [ReferenceTypeCacheKey: SwiftType] = [:]
     let excludedEntities: Set<String>
     let excludedPropertiesByEntity: [String: Set<String>]
@@ -76,6 +56,5 @@ struct BuildState {
 
 struct ReferenceTypeCacheKey: Hashable {
     let referenceName: String
-    let namespace: String?
     let canInlineTypealias: Bool
 }

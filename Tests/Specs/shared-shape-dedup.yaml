@@ -54,7 +54,7 @@ paths:
           description: Empty response
 components:
   schemas:
-    ShippingAddress:
+    ShippingAddress: &address
       title: Shipping address schema
       description: Shipping address description should not be copied to the shared type.
       type: object
@@ -63,6 +63,7 @@ components:
           type: string
         street:
           type: string
+    DeliveryAddresses: { type: array, items: *address }
     User:
       type: object
       properties:

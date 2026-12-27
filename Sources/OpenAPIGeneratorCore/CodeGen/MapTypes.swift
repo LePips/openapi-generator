@@ -48,50 +48,18 @@ extension CodeGen {
         }
     }
 
-    func makeTypeName(for schema: JSONSchema, fallback: String, context: MakeContext) -> TypeName {
+    func makeTypeName(for schema: JSONSchema, fallback: String) -> TypeName {
         switch schema.value {
         case let .reference(reference, _):
             return names.type(reference.name ?? fallback)
         case let .array(_, details):
             if let item = details.items {
-                let name = makeTypeName(for: item, fallback: fallback, context: context).rawValue
+                let name = makeTypeName(for: item, fallback: fallback).rawValue
                 return TypeName(plan.config.pluralizeProperties ? pluralized(names.property(name).rawValue) : names.property(name).rawValue)
             }
             return names.type(fallback)
         default:
-            return usesInlineTypeName(for: schema) ? inlineTypeName(fallback: fallback) : names.type(fallback)
-        }
-    }
-
-    func inlineTypeName(fallback: String) -> TypeName {
-        names.type(fallback)
-    }
-
-    func usesInlineTypeName(for schema: JSONSchema) -> Bool {
-        switch schema.value {
-        case .boolean, .number, .integer, .reference, .fragment, .not:
-            return false
-        case let .string(info, _):
-            return !(plan.config.entities.stringEnums && info.allowedValues != nil)
-        case let .array(_, details):
-            guard let item = details.items else { return false }
-            return usesInlineTypeName(for: item)
-        case let .object(_, details):
-            if !details.properties.isEmpty {
-                return true
-            }
-            if case let .b(schema) = details.additionalProperties {
-                return usesInlineTypeName(for: schema)
-            }
-            return false
-        case let .all(schemas, _) where schemas.count == 1:
-            return usesInlineTypeName(for: schemas[0])
-        case let .one(schemas, _) where schemas.count == 1:
-            return usesInlineTypeName(for: schemas[0])
-        case let .any(schemas, _) where schemas.count == 1:
-            return usesInlineTypeName(for: schemas[0])
-        case .all, .one, .any:
-            return true
+            return names.type(fallback)
         }
     }
 }

@@ -15,7 +15,7 @@ extension Paths {
         public let path: String
 
         public var get: Request<Void> {
-            Request(path: path, method: "GET", id: "getLastNames")
+            Request(path: self.path, method: "GET", id: "getLastNames")
         }
     }
 }

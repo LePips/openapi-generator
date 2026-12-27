@@ -7,7 +7,7 @@ import Get
 
 extension Paths {
     public static func createWidget(widgetID: Int, parameters: CreateWidgetParameters, _ body: CreateWidgetBody) -> Request<CreateWidgetBody> {
-        Request(path: "/widgets/\(widgetID)", method: "POST", query: parameters.asQuery, body: body, id: "createWidget")
+        Request(path: "/widgets/\(segment: widgetID)", method: "POST", query: parameters.asQuery, body: body, id: "createWidget")
     }
 
     public struct CreateWidgetParameters {

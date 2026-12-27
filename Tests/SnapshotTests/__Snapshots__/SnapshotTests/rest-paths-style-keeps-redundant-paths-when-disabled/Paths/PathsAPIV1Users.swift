@@ -7,7 +7,7 @@ import Get
 
 extension Paths.API.V1 {
     public var users: Users {
-        Users(path: "\(path)/users")
+        Users(path: self.path + "/users")
     }
 
     public struct Users {
@@ -15,7 +15,7 @@ extension Paths.API.V1 {
         public let path: String
 
         public var get: Request<Void> {
-            Request(path: path, method: "GET", id: "listUsers")
+            Request(path: self.path, method: "GET", id: "listUsers")
         }
     }
 }

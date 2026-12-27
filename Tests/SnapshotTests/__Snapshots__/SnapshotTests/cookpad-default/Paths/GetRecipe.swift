@@ -10,6 +10,6 @@ extension Paths {
     ///
     /// Returns a specific Recipe model with the given identifier.
     public static func getRecipe(id: Int) -> Request<Recipe> {
-        Request(path: "/api/recipes/\(id)/", method: "GET", id: "getRecipe")
+        Request(path: "/api/recipes/\(segment: id)/", method: "GET", id: "getRecipe")
     }
 }
